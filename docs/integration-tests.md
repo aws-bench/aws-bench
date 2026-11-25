@@ -15,6 +15,30 @@ explicitly.
 > cost money while they exist. Use an account that holds nothing else, and never
 > one that could be production.
 
+## Command coverage
+
+`tests/integration/BACKLOG.md` (section "Command coverage") tracks which CLI commands
+have a live happy-path test, and is the single source for what the check enforces and
+what it does not: a `covered` entry names tests that exist, are not skipped in a detected
+form and carry an `integration` marker in the source, but that the tests exercise the
+command is the entry author's claim, checked at review time. The check reads source
+files only. It detects `pytest.mark.skip`, `mark.skip` and `skipif` with the literal
+`True`, as a decorator or a direct module-level `pytestmark = ...`; the section lists
+what it does not detect, and that list is not complete. Hidden commands, options and
+error paths are not counted. A command that is only exercised through a deployment (`env init`, `env setup`:
+the quickstart and `env show` tests share `deployed_env`, the `env cleanup` test deploys
+on its own) is still counted as `covered`, with a note saying so.
+
+To add a command, add its entry in `tests/integration/command_coverage.py`:
+
+- `covered`: the entry plus the test or tests that drive it, and no BACKLOG rows.
+- `planned`: the entry plus a row number of the BACKLOG prioritised table, and no tests.
+- `none`: the entry plus a reason in `note`, and neither tests nor rows.
+
+Then run `python -m tests.integration.command_coverage --write` and commit the
+regenerated table. When a test lands for a planned command, also update the Status column
+of the prioritised table.
+
 ## What the test does
 
 `test_quickstart_oracle_earns_full_reward` runs the `aws-bench-quickstart`
