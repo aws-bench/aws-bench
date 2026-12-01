@@ -40,10 +40,14 @@ _CFN_TO_ENDPOINT_ALIASES: dict[str, str] = {
 #   * AWS::ECR::PublicRepository — the ecr ``DescribeRepositories`` lister (noun
 #     ``repositories``) feeds AWS::ECR::Repository; ECR Public lives on a different endpoint
 #     (``ecr-public``), so a private CDK repo was being double-typed as a public one.
+#   * AWS::ECR::PublicPremiumRepository — same collision: its endpoint token resolves to
+#     ``ecr`` and its nouns include ``repositories``, so the private ``ecr`` lister would be
+#     attributed to it as well. It has no lister of its own.
 _UNSCANNABLE_BY_NOUN: frozenset[str] = frozenset(
     {
         "AWS::WorkspacesInstances::Volume",
         "AWS::ECR::PublicRepository",
+        "AWS::ECR::PublicPremiumRepository",
     }
 )
 
