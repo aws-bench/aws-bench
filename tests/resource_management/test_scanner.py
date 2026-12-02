@@ -21,6 +21,7 @@ from aws_bench.resource_management.scanner import (
     make_scanner,
     scan_method,
 )
+from aws_bench.resource_management.verify.comparators import find_new_resources
 from aws_bench.utils import concurrent
 
 # =============================================================================
@@ -626,6 +627,93 @@ def test_sibling_colliding_types_are_not_double_attributed():
     # ...and the colliding sibling types are never populated with them.
     assert "AWS::WorkspacesInstances::Volume" not in result.detected
     assert "AWS::ECR::PublicRepository" not in result.detected
+
+
+_ECR_TYPES = [
+    "AWS::ECR::Repository",
+    "AWS::ECR::PublicRepository",
+    "AWS::ECR::PublicPremiumRepository",
+]
+
+
+def test_private_ecr_repositories_are_not_attributed_to_public_premium_type():
+    # The private ``ecr`` lister shares the ``repositories`` noun with every ECR repository
+    # type. A bootstrap-shaped name and an ordinary name must land on AWS::ECR::Repository
+    # only, never on AWS::ECR::PublicPremiumRepository.
+    result = _project(
+        _ECR_TYPES,
+        discovered={"ecr:DescribeRepositories": ["cdk-hnb659fds-container-assets-1-r", "app"]},
+    )
+    assert [d["Identifier"] for d in result.detected["AWS::ECR::Repository"]] == [
+        "cdk-hnb659fds-container-assets-1-r",
+        "app",
+    ]
+    assert "AWS::ECR::PublicPremiumRepository" not in result.detected
+    assert "AWS::ECR::PublicPremiumRepository" not in result.failed
+    assert "AWS::ECR::PublicPremiumRepository" not in result.empty
+
+
+def test_public_ecr_repositories_are_still_reported_in_the_service_bucket():
+    # The ecr-public lister does not resolve to the ``ecr`` endpoint, so no AWS::ECR::* type
+    # is attributed to it by noun and its repositories surface in the per-service bucket; a
+    # new one is still reported as a new resource. Adding the premium type changes none of this.
+    baseline = _project(_ECR_TYPES, discovered={"ecr-public:DescribeRepositories": ["pub"]})
+    current = _project(
+        _ECR_TYPES, discovered={"ecr-public:DescribeRepositories": ["pub", "new-pub"]}
+    )
+    assert list(current.detected) == ["AWS::ecr-public::*"]
+    new = find_new_resources(current.detected, baseline.detected, current.failed, baseline.failed)
+    assert new == {"AWS::ecr-public::*": [{"Identifier": "new-pub"}]}
+
+
+def test_new_private_ecr_repository_is_still_a_new_resource():
+    # Baseline and current scans of the same region differ by one ordinary private repo:
+    # the diff must report it under AWS::ECR::Repository and nothing under the premium type.
+    baseline = _project(
+        _ECR_TYPES, discovered={"ecr:DescribeRepositories": ["cdk-hnb659fds-container-assets-1-r"]}
+    )
+    current = _project(
+        _ECR_TYPES,
+        discovered={
+            "ecr:DescribeRepositories": ["cdk-hnb659fds-container-assets-1-r", "leaked-repo"]
+        },
+    )
+    new = find_new_resources(current.detected, baseline.detected, current.failed, baseline.failed)
+    assert new == {"AWS::ECR::Repository": [{"Identifier": "leaked-repo"}]}
+
+
+def test_baseline_with_premium_ids_from_one_region_does_not_flag_private_repos():
+    # The shape behind the failed runs: the merged baseline holds every private repository
+    # under AWS::ECR::Repository, but under the premium type only those of one region. A scan
+    # that projected the private lister onto the premium type would report the other region's
+    # repositories as new under it. This builds that baseline by hand; it does not model how
+    # a real baseline came to have that shape.
+    baseline = {
+        "AWS::ECR::Repository": [
+            {"Identifier": "cdk-hnb659fds-container-assets-1-us-east-1"},
+            {"Identifier": "cdk-hnb659fds-container-assets-1-eu-west-1"},
+        ],
+        "AWS::ECR::PublicPremiumRepository": [
+            {"Identifier": "cdk-hnb659fds-container-assets-1-us-east-1"},
+        ],
+    }
+    current = _project(
+        _ECR_TYPES,
+        discovered={
+            "ecr:DescribeRepositories": [
+                "cdk-hnb659fds-container-assets-1-us-east-1",
+                "cdk-hnb659fds-container-assets-1-eu-west-1",
+            ]
+        },
+    )
+    assert find_new_resources(current.detected, baseline) == {}
+
+
+def test_identical_ecr_scans_report_no_new_resources():
+    scan = {"ecr:DescribeRepositories": ["cdk-hnb659fds-container-assets-1-r"]}
+    baseline = _project(_ECR_TYPES, discovered=scan)
+    current = _project(_ECR_TYPES, discovered=scan)
+    assert find_new_resources(current.detected, baseline.detected) == {}
 
 
 def test_alias_service_projection_msk():

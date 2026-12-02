@@ -35,6 +35,7 @@ def test_sibling_colliding_types_are_unscannable_by_noun():
     # otherwise the sibling's resources are double-typed onto them.
     assert collides_with_sibling_type("AWS::WorkspacesInstances::Volume")
     assert collides_with_sibling_type("AWS::ECR::PublicRepository")
+    assert collides_with_sibling_type("AWS::ECR::PublicPremiumRepository")
     # A normal type is scannable.
     assert not collides_with_sibling_type("AWS::EC2::Volume")
     assert not collides_with_sibling_type("AWS::ECR::Repository")
