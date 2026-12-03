@@ -2926,5 +2926,48 @@
         }
       }
     ]
+  },
+  {
+    "name": "env-lifecycle-smoke",
+    "version": "0.1.0",
+    "description": "Smallest scenario: one CloudFormation stack with one AWS Systems Manager (SSM) parameter and a read-only agent role in us-west-2, and no quota requests. Use it to confirm that env init, setup, reset and cleanup work; 1 aws-introspection tasks against env-lifecycle-smoke.",
+    "tasks": [
+      {
+        "name": "confirm-scenario-deployed",
+        "git_url": "https://github.com/aws-bench/aws-bench-datasets.git",
+        "git_commit_id": "23e0e250eebe1773c1c1314ea7228a8c67828445",
+        "path": "tasks/env-lifecycle-smoke/confirm-scenario-deployed"
+      }
+    ],
+    "scenarios": [
+      {
+        "name": "env-lifecycle-smoke",
+        "git_url": "https://github.com/aws-bench/aws-bench-datasets.git",
+        "git_commit_id": "23e0e250eebe1773c1c1314ea7228a8c67828445",
+        "path": "scenarios/env-lifecycle-smoke"
+      }
+    ],
+    "extra_instruction_paths": [
+      {
+        "git_url": "https://github.com/aws-bench/aws-bench-datasets.git",
+        "git_commit_id": "023e7485be29d0e239c81f08d95b0cf11d0802cb",
+        "path": "shared/steering/aws-awareness.md"
+      },
+      {
+        "git_url": "https://github.com/aws-bench/aws-bench-datasets.git",
+        "git_commit_id": "023e7485be29d0e239c81f08d95b0cf11d0802cb",
+        "path": "shared/steering/concise-answer.md"
+      }
+    ],
+    "metrics": [
+      {
+        "type": "uv-script",
+        "kwargs": {
+          "git_url": "https://github.com/aws-bench/aws-bench-datasets.git",
+          "git_commit_id": "023e7485be29d0e239c81f08d95b0cf11d0802cb",
+          "script_path": "metric/metric.py"
+        }
+      }
+    ]
   }
 ]
