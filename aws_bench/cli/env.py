@@ -1029,6 +1029,35 @@ def reset(
         raise typer.Exit(code=1)
 
 
+@env_app.command("backfill-access")
+def backfill_access(
+    name: str = typer.Option(..., "--env-name", help="Name of the testing environment."),
+    debug: DebugOption = False,
+) -> None:
+    """Tag an older environment and give its accounts the aws-bench access role.
+
+    Adds the aws-bench managed tag to the environment OU, its active accounts and the
+    aws-bench SCPs, and creates the access role in each account that lacks it. Safe to
+    run more than once.
+    """
+    _apply_debug(debug)
+    account_manager = AccountManager()
+    if account_manager.is_preexisting:
+        console.print(
+            "env backfill-access is not available in pre-existing account mode; the external "
+            "platform owns the accounts and the Organizational Unit."
+        )
+        raise typer.Exit(code=1)
+    try:
+        results = account_manager.backfill_access(name)
+    except TestEnvironmentNotFoundError:
+        console.print(f"Testing environment '{name}' not found.")
+        raise typer.Exit(code=1)
+    for account_id, status in results.items():
+        console.print(f"  {account_id}  {status}")
+    console.print(f"Environment '{name}' is tagged and every active account has the access role.")
+
+
 @env_app.command()
 def terminate(
     name: str = typer.Option(

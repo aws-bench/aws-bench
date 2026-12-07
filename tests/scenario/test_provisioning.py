@@ -1731,3 +1731,47 @@ def test_provision_scenarios_no_quota_action_without_limit_error(mocks, tmp_path
 
     qm.request_org_account_quota_if_absent.assert_not_called()
     assert result.n_total == 1
+
+
+def test_reused_account_gets_access_role_before_use(mocks, tmp_path):
+    """A reused account goes through ensure_access_role in place of the role wait."""
+    am, qm, cp = mocks
+    sc = _make_scenario_with_quota(tmp_path, "sc", quotas=[])
+    with patch("aws_bench.scenario.provisioning.ensure_access_role") as ensure:
+        result = asyncio.run(
+            provision_scenarios(
+                [sc],
+                "ou",
+                n_concurrent=1,
+                wait_for_quotas=False,
+                account_manager=am,
+                quota_manager=qm,
+                cred_provider=cp,
+            )
+        )
+    assert result.all_succeeded
+    ensure.assert_called_once_with(cp, "111111111111")
+    cp.wait_for_role.assert_not_called()
+
+
+def test_access_role_failure_fails_the_account(mocks, tmp_path):
+    """If the access role cannot be created, the account fails before quotas."""
+    am, qm, cp = mocks
+    sc = _make_scenario_with_quota(tmp_path, "sc", quotas=[])
+    with patch(
+        "aws_bench.scenario.provisioning.ensure_access_role",
+        side_effect=RuntimeError("legacy role denied"),
+    ):
+        result = asyncio.run(
+            provision_scenarios(
+                [sc],
+                "ou",
+                n_concurrent=1,
+                wait_for_quotas=False,
+                account_manager=am,
+                quota_manager=qm,
+                cred_provider=cp,
+            )
+        )
+    assert result.n_failed == 1
+    qm.request_quotas.assert_not_called()

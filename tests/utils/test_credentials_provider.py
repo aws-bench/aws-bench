@@ -672,7 +672,7 @@ def test_get_chained_session_without_scoped_role_returns_org_session(mock_create
     assert session is mock_create.return_value
     mock_create.assert_called_once_with(
         parent,
-        "arn:aws:iam::111122223333:role/OrganizationAccountAccessRole",
+        f"arn:aws:iam::111122223333:role/{ORG_ACCESS_ROLE}",
         "app-session",
         "us-east-1",
     )
@@ -693,7 +693,7 @@ def test_get_chained_session_scoped_role_uses_org_session(mock_create):
     assert mock_create.call_args_list == [
         call(
             parent,
-            "arn:aws:iam::111122223333:role/OrganizationAccountAccessRole",
+            f"arn:aws:iam::111122223333:role/{ORG_ACCESS_ROLE}",
             "app-session-223333",
             "us-west-2",
         ),

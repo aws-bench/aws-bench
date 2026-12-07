@@ -480,6 +480,41 @@ class AccountManager:
             return [account_id for account_id in account_ids if account_id in contaminated]
         return [aid for aid in account_ids if CONTAMINATED_TAG_KEY in self._org.get_tags(aid)]
 
+    def backfill_access(self, ou_name: str) -> dict[str, str]:
+        """Prepare an environment that aws-bench created before the managed tag and access role.
+
+        Tags the environment OU, its active accounts and the aws-bench SCPs with the
+        managed tag, creates ``ORG_ACCESS_ROLE`` in each active account that lacks it,
+        and updates the role-protection SCP. Idempotent. Returns ``{account_id: status}``.
+        """
+        if self._preexisting is not None:
+            raise RuntimeError(
+                "env backfill-access is disabled in pre-existing account mode; external IaC "
+                "owns the accounts and Organizational Unit"
+            )
+        from aws_bench.account_management.access_role import ensure_access_role
+        from aws_bench.utils.credentials_provider import CredentialProvider
+
+        cred_provider = CredentialProvider.get()
+        org_info = self._org.get_org_info()
+        ou_id = self._require_ou(org_info, ou_name)
+        self._org.tag_managed(ou_id)
+
+        results: dict[str, str] = {}
+        for account in self._org.list_accounts_in_ou(ou_id):
+            account_id = account["Id"]
+            if account["Status"] != "ACTIVE":
+                results[account_id] = f"SKIPPED ({account['Status']})"
+                continue
+            self._org.tag_managed(account_id)
+            created = ensure_access_role(cred_provider, account_id)
+            results[account_id] = "ROLE CREATED" if created else "ROLE PRESENT"
+
+        for policy_id in self._org.list_aws_bench_scp_ids():
+            self._org.tag_managed(policy_id)
+        self._org.ensure_org_role_protection_scp(ou_id)
+        return results
+
     def terminate_environment(
         self,
         ou_name: str,

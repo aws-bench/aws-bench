@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic_core import PydanticSerializationError
 
+from aws_bench.account_management.constants import LEGACY_ORG_ACCESS_ROLE, ORG_ACCESS_ROLE
 from aws_bench.resource_management.cleanup.models import (
     AccountCleanupResult,
     CleanupSummary,
@@ -675,13 +676,26 @@ def test_run_reset_recaptures_when_all_clean(tmp_path, fake_container, fake_cred
     snap.assert_awaited_once()
 
 
+def test_management_role_names_new_access_role_when_every_account_has_it(
+    tmp_path, fake_container, fake_creds
+):
+    """Scripts get the dedicated access role once the scenario accounts have it."""
+    fake_creds.resolve_access_role.return_value = ORG_ACCESS_ROLE
+    trial = _build_trial(tmp_path, fake_container, fake_creds)
+    asyncio.run(trial.run(ScenarioPhase.DEPLOY))
+
+    env_kwarg = fake_container.run_phase.await_args.kwargs["env"]
+    assert env_kwarg[MANAGEMENT_ROLE_ENV_VAR] == ORG_ACCESS_ROLE
+
+
 def test_run_passes_account_tag_into_phase_env(tmp_path, fake_container, fake_creds):
+    fake_creds.resolve_access_role.return_value = LEGACY_ORG_ACCESS_ROLE
     trial = _build_trial(tmp_path, fake_container, fake_creds)
     asyncio.run(trial.run(ScenarioPhase.DEPLOY))
 
     env_kwarg = fake_container.run_phase.await_args.kwargs["env"]
     assert env_kwarg["PRIMARY"] == "111111111111"
-    assert env_kwarg[MANAGEMENT_ROLE_ENV_VAR] == "OrganizationAccountAccessRole"
+    assert env_kwarg[MANAGEMENT_ROLE_ENV_VAR] == LEGACY_ORG_ACCESS_ROLE
     # AWS credentials are NOT injected as env vars: the container reads them via
     # ~/.aws/config credential_process (written by ScenarioContainer.start()).
     assert "AWS_ACCESS_KEY_ID" not in env_kwarg

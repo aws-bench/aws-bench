@@ -9,13 +9,14 @@ import pytest
 from botocore.exceptions import ClientError
 from tenacity import stop_after_attempt, wait_none
 
+from aws_bench.account_management.constants import MANAGED_TAGS
 from aws_bench.account_management.exceptions import (
     AccountCreationError,
     NotManagementAccountError,
     OrganizationNotReadyError,
 )
 from aws_bench.account_management.models import OrgInfo
-from aws_bench.account_management.organizations import OrganizationsClient
+from aws_bench.account_management.organizations import PROTECTED_ACCESS_ROLES, OrganizationsClient
 
 
 @pytest.fixture()
@@ -147,7 +148,9 @@ def test_create_ou_returns_ou_id(org_client):
     mock_boto.create_organizational_unit.return_value = {"OrganizationalUnit": {"Id": "ou-new"}}
 
     assert client.create_ou("r-root1", "my-env") == "ou-new"
-    mock_boto.create_organizational_unit.assert_called_once_with(ParentId="r-root1", Name="my-env")
+    mock_boto.create_organizational_unit.assert_called_once_with(
+        ParentId="r-root1", Name="my-env", Tags=MANAGED_TAGS
+    )
 
 
 # ── list_accounts_in_ou ──
@@ -353,7 +356,7 @@ def test_ensure_scp_reuses_existing_policy(org_client):
         {"Policies": [{"Name": "awsbench-protect-org-access-role", "Id": "p-exist"}]}
     ]
     # Return current content matching the desired state (no update needed)
-    desired = OrganizationsClient._build_role_protection_policy("OrganizationAccountAccessRole")
+    desired = OrganizationsClient._build_role_protection_policy(PROTECTED_ACCESS_ROLES)
     mock_boto.describe_policy.return_value = {"Policy": {"Content": desired}}
     mock_boto.list_targets_for_policy.return_value = {"Targets": []}
     mock_boto.enable_policy_type.side_effect = ClientError(
@@ -390,7 +393,7 @@ def test_ensure_scp_skips_when_already_attached(org_client):
     mock_boto.get_paginator.return_value.paginate.return_value = [
         {"Policies": [{"Name": "awsbench-protect-org-access-role", "Id": "p-exist"}]}
     ]
-    desired = OrganizationsClient._build_role_protection_policy("OrganizationAccountAccessRole")
+    desired = OrganizationsClient._build_role_protection_policy(PROTECTED_ACCESS_ROLES)
     mock_boto.describe_policy.return_value = {"Policy": {"Content": desired}}
     mock_boto.list_targets_for_policy.return_value = {
         "Targets": [{"TargetId": "ou-test", "Type": "ORGANIZATIONAL_UNIT"}]
@@ -428,7 +431,7 @@ def test_ensure_scp_retries_on_policy_type_not_enabled(org_client):
     mock_boto.get_paginator.return_value.paginate.return_value = [
         {"Policies": [{"Name": "awsbench-protect-org-access-role", "Id": "p-exist"}]}
     ]
-    desired = OrganizationsClient._build_role_protection_policy("OrganizationAccountAccessRole")
+    desired = OrganizationsClient._build_role_protection_policy(PROTECTED_ACCESS_ROLES)
     mock_boto.describe_policy.return_value = {"Policy": {"Content": desired}}
     mock_boto.list_targets_for_policy.return_value = {"Targets": []}
     mock_boto.enable_policy_type.side_effect = ClientError(

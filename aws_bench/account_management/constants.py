@@ -7,8 +7,23 @@ ENVIRONMENT_ID_TAG_KEY = "EnvironmentId"
 # Value format: "<scenario-name>/<account-tag>" — case-sensitive, never normalized.
 SCENARIO_ACCOUNT_TAG_KEY = "aws-bench:scenario"
 
-# Default role created by Organizations in every child account
-ORG_ACCESS_ROLE = "OrganizationAccountAccessRole"
+# Access role that aws-bench assumes in each member account it creates. CreateAccount names it
+# (RoleName), so accounts that aws-bench did not create lack it. A management-account role that
+# runs aws-bench can then limit sts:AssumeRole to it. Accounts created before this role existed
+# get it from ``ensure_access_role`` through LEGACY_ORG_ACCESS_ROLE. Bland name, like
+# CFN_OPS_ROLE_NAME, so an agent that lists IAM roles cannot tell that the account belongs to
+# aws-bench.
+ORG_ACCESS_ROLE = "org-access-execution"
+
+# Default role that Organizations creates in a member account when CreateAccount names no role.
+LEGACY_ORG_ACCESS_ROLE = "OrganizationAccountAccessRole"
+
+# Tag on every account, OU and SCP that aws-bench creates. aws-bench sets it in the create call
+# and never removes it, so a management-account role that runs aws-bench can scope Organizations
+# writes to it.
+MANAGED_TAG_KEY = "aws-bench:managed"
+MANAGED_TAG_VALUE = "true"
+MANAGED_TAGS = [{"Key": MANAGED_TAG_KEY, "Value": MANAGED_TAG_VALUE}]
 
 # IAM role CloudFormation assumes for stack deletions. Created at provisioning,
 # SCP-protected. Bland name to avoid revealing the account's purpose to agents.

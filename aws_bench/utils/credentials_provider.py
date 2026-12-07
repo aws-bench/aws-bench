@@ -13,7 +13,7 @@ from botocore.config import Config
 from botocore.credentials import DeferredRefreshableCredentials, create_assume_role_refresher
 from botocore.exceptions import ClientError
 
-from aws_bench.account_management.constants import ORG_ACCESS_ROLE
+from aws_bench.account_management.constants import LEGACY_ORG_ACCESS_ROLE, ORG_ACCESS_ROLE
 from aws_bench.account_management.exceptions import AccountResolutionError
 from aws_bench.account_management.preexisting import active_account_config
 from aws_bench.constants import DEFAULT_REGION
@@ -31,6 +31,9 @@ _RETRY_DEFAULTS = {"max_attempts": 8, "mode": "adaptive"}
 CRED_REFRESH_SKEW_SEC = 900
 CRED_REFRESH_MIN_SLEEP_SEC = 30
 CRED_REFRESH_RETRY_SEC = 60
+
+# Shortest STS session, for the one-time probe that finds an account's access role.
+ACCESS_ROLE_PROBE_DURATION_SEC = 900
 
 
 def _default_client_config() -> Config:
@@ -264,6 +267,7 @@ class CredentialProvider:
         """
         self._session = _apply_client_defaults(session or boto3.Session(region_name=DEFAULT_REGION))
         self._caller_account_id: str | None = None
+        self._access_roles: dict[str, str] = {}
 
     @property
     def session(self) -> boto3.Session:
@@ -315,6 +319,38 @@ class CredentialProvider:
             raise CredentialError("Failed to resolve caller account ID")
         return account_id
 
+    def resolve_access_role(self, account_id: str) -> str:
+        """Return the access role name to assume in an aws-bench-created account.
+
+        Accounts created since ``ORG_ACCESS_ROLE`` existed carry it. Older accounts
+        carry only ``LEGACY_ORG_ACCESS_ROLE`` until ``ensure_access_role`` or
+        ``env backfill-access`` creates the new role. The first call per account
+        probes ``ORG_ACCESS_ROLE`` with one AssumeRole call and caches the answer.
+        """
+        cached = self._access_roles.get(account_id)
+        if cached is not None:
+            return cached
+        try:
+            self._sts.assume_role(
+                RoleArn=f"arn:aws:iam::{account_id}:role/{ORG_ACCESS_ROLE}",
+                RoleSessionName=build_session_name("session", account_id[-6:]),
+                DurationSeconds=ACCESS_ROLE_PROBE_DURATION_SEC,
+            )
+            role_name = ORG_ACCESS_ROLE
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "AccessDenied":
+                raise
+            role_name = LEGACY_ORG_ACCESS_ROLE
+            logger.info(
+                "Account %s has no %s role; using %s", account_id, ORG_ACCESS_ROLE, role_name
+            )
+        self._access_roles[account_id] = role_name
+        return role_name
+
+    def remember_access_role(self, account_id: str, role_name: str) -> None:
+        """Record an account's access role, for example right after creating it."""
+        self._access_roles[account_id] = role_name
+
     def _preexisting_role(self, account_id: str, role_name: str | None) -> str:
         """Resolve the direct role used for an externally owned account.
 
@@ -340,7 +376,7 @@ class CredentialProvider:
             raise AccountResolutionError(
                 f"Account {account_id} is not in the active pre-existing allowlist"
             )
-        if role_name in (None, ORG_ACCESS_ROLE):
+        if role_name in (None, ORG_ACCESS_ROLE, LEGACY_ORG_ACCESS_ROLE):
             return config.runner_role
         return role_name
 
@@ -440,6 +476,8 @@ class CredentialProvider:
                     region,
                 )
             role_name = target_role
+        elif role_name == ORG_ACCESS_ROLE:
+            role_name = self.resolve_access_role(account_id)
         role_arn = f"arn:aws:iam::{account_id}:role/{role_name}"
         return _create_refreshable_session(
             parent_session,

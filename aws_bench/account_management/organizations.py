@@ -21,6 +21,8 @@ from tenacity import (
 
 from aws_bench.account_management.constants import (
     CFN_OPS_ROLE_NAME,
+    LEGACY_ORG_ACCESS_ROLE,
+    MANAGED_TAGS,
     ORG_ACCESS_ROLE,
     POLL_TIMEOUT_SEC,
 )
@@ -37,6 +39,9 @@ from aws_bench.logging.logger import get_logger
 from aws_bench.utils.credentials_provider import CredentialProvider
 
 logger = get_logger(__name__)
+
+# Access roles the role-protection SCP guards and exempts as callers.
+PROTECTED_ACCESS_ROLES = (ORG_ACCESS_ROLE, LEGACY_ORG_ACCESS_ROLE)
 
 
 def _is_policy_type_not_enabled_error(exc: BaseException) -> bool:
@@ -153,7 +158,9 @@ class OrganizationsClient:
         Returns:
             The new OU ID.
         """
-        result = self._client.create_organizational_unit(ParentId=root_id, Name=name)
+        result = self._client.create_organizational_unit(
+            ParentId=root_id, Name=name, Tags=MANAGED_TAGS
+        )
         ou_id = result["OrganizationalUnit"]["Id"]
         logger.info(f"Created testing environment OU '{name}' ({ou_id}).")
         return ou_id
@@ -192,7 +199,11 @@ class OrganizationsClient:
     async def _submit_create_account(self, name: str, email: str) -> str:
         """Submit CreateAccount, retrying only transient Organizations write-lock conflicts."""
         response = await asyncio.to_thread(
-            self._client.create_account, Email=email, AccountName=name
+            self._client.create_account,
+            Email=email,
+            AccountName=name,
+            RoleName=ORG_ACCESS_ROLE,
+            Tags=MANAGED_TAGS,
         )
         request_id: str = response["CreateAccountStatus"]["Id"]
         return request_id
@@ -281,7 +292,7 @@ class OrganizationsClient:
         """
         self._enable_scp_policy_type()
 
-        desired_content = self._build_role_protection_policy(ORG_ACCESS_ROLE)
+        desired_content = self._build_role_protection_policy(PROTECTED_ACCESS_ROLES)
         policy_id = self._find_scp_by_name(self.SCP_NAME)
         if policy_id is None:
             policy_id = self._create_org_role_scp(desired_content)
@@ -371,6 +382,23 @@ class OrganizationsClient:
         logger.debug("Waiting for SERVICE_CONTROL_POLICY to become ENABLED...")
         return False
 
+    def list_aws_bench_scp_ids(self) -> list[str]:
+        """Return the IDs of the SCPs that aws-bench creates, found by their name prefixes."""
+        ids: list[str] = []
+        paginator = self._client.get_paginator("list_policies")
+        for page in paginator.paginate(Filter="SERVICE_CONTROL_POLICY"):
+            for policy in page["Policies"]:
+                name = policy["Name"]
+                if name == self.SCP_NAME or name.startswith(
+                    f"{self.REGION_RESTRICTION_SCP_PREFIX}-"
+                ):
+                    ids.append(policy["Id"])
+        return ids
+
+    def tag_managed(self, resource_id: str) -> None:
+        """Add the aws-bench managed tag to an existing account, OU or SCP."""
+        self._client.tag_resource(ResourceId=resource_id, Tags=MANAGED_TAGS)
+
     def _find_scp_by_name(self, name: str) -> str | None:
         """Find an SCP by name. Returns policy ID or None."""
         paginator = self._client.get_paginator("list_policies")
@@ -389,15 +417,18 @@ class OrganizationsClient:
             return False
 
     @staticmethod
-    def _build_role_protection_policy(role_name: str) -> str:
+    def _build_role_protection_policy(access_role_names: tuple[str, ...]) -> str:
         """Return the JSON policy document protecting framework-managed roles.
 
-        The org-access role is exempted from the deny: SCPs bind every principal
+        The org-access roles are exempted from the deny: SCPs bind every principal
         inside a member account (including assumed org-access sessions — the
         management-account exemption does not survive the role hop), and the
-        framework manages the CFN ops role through exactly those sessions.
-        Agents never hold org-access credentials, so they stay blocked.
+        framework manages the CFN ops role and the access role through exactly
+        those sessions. Agents never hold org-access credentials, so they stay
+        blocked. Both access role names are listed while accounts created before
+        ``ORG_ACCESS_ROLE`` existed still carry ``LEGACY_ORG_ACCESS_ROLE``.
         """
+        access_role_arns = [f"arn:aws:iam::*:role/{name}" for name in access_role_names]
         policy_doc = {
             "Version": "2012-10-17",
             "Statement": [
@@ -414,12 +445,12 @@ class OrganizationsClient:
                         "iam:UpdateAssumeRolePolicy",
                     ],
                     "Resource": [
-                        f"arn:aws:iam::*:role/{role_name}",
+                        *access_role_arns,
                         f"arn:aws:iam::*:role/{CFN_OPS_ROLE_NAME}",
                     ],
                     "Condition": {
                         "ArnNotLike": {
-                            "aws:PrincipalArn": f"arn:aws:iam::*:role/{role_name}",
+                            "aws:PrincipalArn": access_role_arns,
                         }
                     },
                 }
@@ -434,6 +465,7 @@ class OrganizationsClient:
             Description=self.SCP_DESCRIPTION,
             Name=self.SCP_NAME,
             Type="SERVICE_CONTROL_POLICY",
+            Tags=MANAGED_TAGS,
         )
         return response["Policy"]["PolicySummary"]["Id"]
 
@@ -535,6 +567,7 @@ class OrganizationsClient:
             Description=f"Deny actions outside allowed regions for {scp_name}",
             Name=scp_name,
             Type="SERVICE_CONTROL_POLICY",
+            Tags=MANAGED_TAGS,
         )
         return response["Policy"]["PolicySummary"]["Id"]
 

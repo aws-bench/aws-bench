@@ -16,7 +16,7 @@ from pathlib import Path
 import tenacity
 from botocore.exceptions import ClientError
 
-from aws_bench.account_management.constants import ORG_ACCESS_ROLE
+from aws_bench.account_management.constants import LEGACY_ORG_ACCESS_ROLE, ORG_ACCESS_ROLE
 from aws_bench.logging.logger import get_logger
 from aws_bench.resource_management.fastscan.constants import (
     LAMBDA_FUNCTION_NAME,
@@ -111,7 +111,10 @@ def _cross_account_assume_policy() -> str:
                 {
                     "Effect": "Allow",
                     "Action": "sts:AssumeRole",
-                    "Resource": f"arn:aws:iam::*:role/{ORG_ACCESS_ROLE}",
+                    "Resource": [
+                        f"arn:aws:iam::*:role/{ORG_ACCESS_ROLE}",
+                        f"arn:aws:iam::*:role/{LEGACY_ORG_ACCESS_ROLE}",
+                    ],
                 }
             ],
         }

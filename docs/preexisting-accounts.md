@@ -119,8 +119,8 @@ session name rather than an `aws-bench-*` one, and the credential's lifetime is 
 ambient session's. Run from a session that is not itself a task role if you need every
 action attributable to aws-bench.
 
-aws-bench does not route through `OrganizationAccountAccessRole` in this mode; that
-role exists only in accounts the managed backend created.
+aws-bench does not use `org-access-execution` or `OrganizationAccountAccessRole` in this
+mode. These roles exist only in accounts that the managed backend created.
 
 Do not use long-lived access keys. An unattended batch run needs a renewable workload
 identity that can assume the runner role. An interactive SSO login proves human access,

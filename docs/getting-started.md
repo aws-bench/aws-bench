@@ -70,6 +70,8 @@ A run does **not** tear anything down. When `aws-bench run` finishes, aws-bench 
 
 All env commands are **idempotent** — safe to re-run if interrupted.
 
+aws-bench tags every OU, account and SCP that it creates with `aws-bench:managed=true`. It reaches each test account through the `org-access-execution` role. If you created your environment with an older aws-bench version, run `aws-bench env backfill-access --env-name <name>` once. The command tags the OU, its active accounts and the aws-bench SCPs, and it adds `org-access-execution` to each active account.
+
 ## Prerequisites
 
 | Requirement | Details |
@@ -350,7 +352,7 @@ aws-bench uses model and AWS credentials in **three separate places**, each with
 | Component | What it does | How it authenticates | You need to… |
 |-----------|-------------|---------------------|--------------|
 | **Agent** | Runs the model being evaluated (e.g., Claude Sonnet) | Bearer token (`AWS_BEARER_TOKEN_BEDROCK`), only if it runs on Bedrock | Generate a token with `aws-bench env creds` and pass it via `--ve` (skip if the agent uses another provider) |
-| **Verifier — validation script** (mutation tasks) | Checks live AWS state in the test account | Framework-provided IAM role (`OrganizationAccountAccessRole` by default), automatic | Nothing, as the framework injects these credentials |
+| **Verifier — validation script** (mutation tasks) | Checks live AWS state in the test account | Framework-provided IAM role (`org-access-execution`, or `OrganizationAccountAccessRole` in older accounts), automatic | Nothing, as the framework injects these credentials |
 | **Verifier — LLM judge** (read-only / diagnosis tasks) | Scores the agent's answer with an Anthropic model | A model-provider credential you pass via `--ve`, the framework IAM role can't reach a model provider. **Recommended:** Bedrock bearer token (`AWS_BEARER_TOKEN_BEDROCK`); or `ANTHROPIC_API_KEY` | Pass the credential via `--ve` (any LiteLLM-supported provider of the LLM judge model works) |
 
 The bearer token is a long-lived (30-day) service-specific credential for `bedrock.amazonaws.com`. It's cached in SSM Parameter Store; subsequent `env creds` calls reuse it without creating new credentials. Regenerate with `--force` if expired.

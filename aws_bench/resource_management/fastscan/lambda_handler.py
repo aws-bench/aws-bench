@@ -12,8 +12,9 @@ from __future__ import annotations
 from typing import Any
 
 import boto3
+from botocore.exceptions import ClientError
 
-from aws_bench.account_management.constants import ORG_ACCESS_ROLE
+from aws_bench.account_management.constants import LEGACY_ORG_ACCESS_ROLE, ORG_ACCESS_ROLE
 from aws_bench.logging.logger import get_logger
 from aws_bench.resource_management.fastscan.constants import (
     SCAN_ASSUME_ROLE_DURATION_S,
@@ -42,11 +43,21 @@ def _session_for_account(account_id: str, region: str) -> boto3.Session:
     task to an evaluated agent, so it carries only the opaque account-id tail.
     """
     sts = boto3.client("sts")
-    resp = sts.assume_role(
-        RoleArn=f"arn:aws:iam::{account_id}:role/{ORG_ACCESS_ROLE}",
-        RoleSessionName=f"app-session-{account_id[-6:]}",
-        DurationSeconds=SCAN_ASSUME_ROLE_DURATION_S,
-    )
+    try:
+        resp = sts.assume_role(
+            RoleArn=f"arn:aws:iam::{account_id}:role/{ORG_ACCESS_ROLE}",
+            RoleSessionName=f"app-session-{account_id[-6:]}",
+            DurationSeconds=SCAN_ASSUME_ROLE_DURATION_S,
+        )
+    except ClientError as exc:
+        # An account created before ORG_ACCESS_ROLE existed has only the legacy role.
+        if exc.response.get("Error", {}).get("Code") != "AccessDenied":
+            raise
+        resp = sts.assume_role(
+            RoleArn=f"arn:aws:iam::{account_id}:role/{LEGACY_ORG_ACCESS_ROLE}",
+            RoleSessionName=f"app-session-{account_id[-6:]}",
+            DurationSeconds=SCAN_ASSUME_ROLE_DURATION_S,
+        )
     creds = resp["Credentials"]
     return boto3.Session(
         aws_access_key_id=creds["AccessKeyId"],

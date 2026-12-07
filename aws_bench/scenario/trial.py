@@ -20,8 +20,9 @@ import boto3
 from botocore.exceptions import ClientError, WaiterError
 from harbor.models.trial.result import ExceptionInfo, TimingInfo
 
-from aws_bench.account_management.constants import ORG_ACCESS_ROLE
+from aws_bench.account_management.constants import LEGACY_ORG_ACCESS_ROLE, ORG_ACCESS_ROLE
 from aws_bench.account_management.manager import AccountManager
+from aws_bench.account_management.preexisting import active_account_config
 from aws_bench.exceptions import AccountContaminatedError, OperationCancelled
 from aws_bench.logging.logger import file_logging, get_logger
 from aws_bench.resource_management.exceptions import (
@@ -409,12 +410,26 @@ class ScenarioTrial:
             timing.finished_at = datetime.now(timezone.utc)
             self._result.execute = timing
 
+    def _management_role(self) -> str:
+        """Return the access role name that scenario scripts use in the scenario's accounts.
+
+        Pre-existing mode keeps ``LEGACY_ORG_ACCESS_ROLE``: the credential provider maps
+        it to the configured runner role, and scripts never assume it directly.
+        """
+        account_ids = list(self._config.account_mapping.values())
+        if not account_ids or active_account_config() is not None:
+            return LEGACY_ORG_ACCESS_ROLE
+        roles = {self._cred_provider.resolve_access_role(aid) for aid in account_ids}
+        return ORG_ACCESS_ROLE if roles == {ORG_ACCESS_ROLE} else LEGACY_ORG_ACCESS_ROLE
+
     def _build_phase_env(self) -> dict[str, str]:
         """Build the phase's account-id env vars.
 
         The scenario container gets:
           - One ``<TAG>=<account_id>`` entry per scenario account-tag.
-          - ``MANAGEMENT_ROLE`` set to the org-access role constant.
+          - ``MANAGEMENT_ROLE`` set to the access role of the scenario's accounts:
+            ``ORG_ACCESS_ROLE``, or ``LEGACY_ORG_ACCESS_ROLE`` for an older account
+            that ``env backfill-access`` has not prepared yet.
 
         AWS credentials are NOT injected as env vars: the container reads them via
         ``~/.aws/config`` credential_process profiles backed by files the host
@@ -422,7 +437,7 @@ class ScenarioTrial:
         account by exporting ``AWS_PROFILE=<TAG>``; multi-account scenarios may
         switch profiles for different commands.
         """
-        env = {MANAGEMENT_ROLE_ENV_VAR: ORG_ACCESS_ROLE}
+        env = {MANAGEMENT_ROLE_ENV_VAR: self._management_role()}
         for tag, account_id in self._config.account_mapping.items():
             env[tag] = account_id
         return env

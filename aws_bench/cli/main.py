@@ -43,6 +43,7 @@ _KNOWN_COMMANDS = frozenset(
         "env verify",
         "env reset",
         "env terminate",
+        "env backfill-access",
         "env creds",
     }
 )

@@ -38,6 +38,7 @@ from enum import Enum
 from botocore.exceptions import ClientError
 from pydantic import BaseModel, Field
 
+from aws_bench.account_management.access_role import ensure_access_role
 from aws_bench.account_management.constants import CFN_OPS_ROLE_NAME, ORG_ACCESS_ROLE
 from aws_bench.account_management.exceptions import AccountCreationError
 from aws_bench.account_management.manager import AccountManager
@@ -700,7 +701,14 @@ async def _provision_account_lifecycle(
                 return fail(f"Runner role {account_manager.runner_role} probe", exc)
         else:
             try:
-                await asyncio.to_thread(cred_provider.wait_for_role, account_id, ORG_ACCESS_ROLE)
+                if result.newly_created:
+                    await asyncio.to_thread(
+                        cred_provider.wait_for_role, account_id, ORG_ACCESS_ROLE
+                    )
+                    cred_provider.remember_access_role(account_id, ORG_ACCESS_ROLE)
+                else:
+                    # A reused account can predate ORG_ACCESS_ROLE; give it the role first.
+                    await asyncio.to_thread(ensure_access_role, cred_provider, account_id)
             except Exception as exc:  # noqa: BLE001
                 return fail(f"Role {ORG_ACCESS_ROLE} wait", exc)
 

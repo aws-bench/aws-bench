@@ -172,6 +172,7 @@ aws-bench env verify     # Check for resource drift
 aws-bench env reset      # Reset to post-setup state
 aws-bench env cleanup    # Tear down deployed resources
 aws-bench env terminate  # Close test accounts
+aws-bench env backfill-access  # Tag an older environment and add the aws-bench access role
 ```
 
 ### Running benchmarks

@@ -11,7 +11,7 @@ path so the subsequent CCAPI delete succeeds.
 Registered as a *prepare* handler only — the actual delete still flows through
 the CCAPI fallback, which keeps the service-linked / protected-role skip guards
 (``Deleter._check_deletable``). The prepare step applies the same guards so it
-never strips policies off a service-linked role or OrganizationAccountAccessRole.
+never strips policies off a service-linked role or an aws-bench access role.
 """
 
 from __future__ import annotations

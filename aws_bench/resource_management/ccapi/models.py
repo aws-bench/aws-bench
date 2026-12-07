@@ -7,6 +7,8 @@ from typing import Any
 
 from botocore.config import Config
 
+from aws_bench.account_management.constants import LEGACY_ORG_ACCESS_ROLE, ORG_ACCESS_ROLE
+
 # Concurrency limits for thread pools.
 # HEAVY: paginated CCAPI list_resources calls — lower to avoid throttling.
 # LIGHT: fast or fail-fast operations (filtering, deletion, type discovery).
@@ -48,10 +50,9 @@ CUSTOM_RESOURCE_PREFIX = "Custom::"
 SERVICE_ROLE_PREFIX = "AWSServiceRole"
 
 # Roles that must never be deleted, even if absent from the baseline snapshot.
-# OrganizationAccountAccessRole is the role the management account uses to
-# assume into member accounts; deleting it permanently severs control of the
-# member account.
-PROTECTED_IAM_ROLE_NAMES = frozenset({"OrganizationAccountAccessRole"})
+# The access roles are the roles the management account uses to assume into
+# member accounts; deleting one permanently severs control of the member account.
+PROTECTED_IAM_ROLE_NAMES = frozenset({ORG_ACCESS_ROLE, LEGACY_ORG_ACCESS_ROLE})
 
 # Account-global (non-regional) resource types. Their identifiers are identical
 # across every region, so a per-region scan surfaces the same resource in every
