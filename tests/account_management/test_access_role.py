@@ -397,3 +397,26 @@ def test_role_protection_leaves_legacy_scp_on_other_ous(org_client):
     mock_boto.attach_policy.assert_not_called()
     mock_boto.detach_policy.assert_not_called()
     mock_boto.update_policy.assert_not_called()
+
+
+def test_policy_attachment_check_reads_every_page_of_targets(org_client):
+    """A target on the second page of ListTargetsForPolicy counts as attached."""
+    client, mock_boto = org_client
+    mock_boto.list_targets_for_policy.side_effect = [
+        {"Targets": [{"TargetId": f"ou-other-{i}"} for i in range(20)], "NextToken": "t-2"},
+        {"Targets": [{"TargetId": "ou-env"}]},
+    ]
+
+    assert client._is_policy_attached("p-legacy", "ou-env") is True
+    assert mock_boto.list_targets_for_policy.call_args_list[1].kwargs == {
+        "PolicyId": "p-legacy",
+        "NextToken": "t-2",
+    }
+
+
+def test_fastscan_lambda_names_differ_from_older_versions():
+    """An older version's redeploy of its Lambda leaves this version's Lambda and role alone."""
+    from aws_bench.resource_management.fastscan import constants
+
+    assert constants.LAMBDA_FUNCTION_NAME != "awsbench-fastscan-discovery"
+    assert constants.LAMBDA_ROLE_NAME != "awsbench-fastscan-discovery-role"

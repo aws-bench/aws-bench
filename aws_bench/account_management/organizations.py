@@ -430,10 +430,21 @@ class OrganizationsClient:
         return None
 
     def _is_policy_attached(self, policy_id: str, target_id: str) -> bool:
-        """Check if a policy is already attached to a target."""
+        """Check if a policy is already attached to a target, across every page of targets.
+
+        The shared role-protection SCP has one target per environment, so its targets
+        run past the first page.
+        """
+        kwargs: dict[str, str] = {"PolicyId": policy_id}
         try:
-            targets = self._client.list_targets_for_policy(PolicyId=policy_id)
-            return any(t["TargetId"] == target_id for t in targets["Targets"])
+            while True:
+                page = self._client.list_targets_for_policy(**kwargs)
+                if any(t["TargetId"] == target_id for t in page["Targets"]):
+                    return True
+                next_token = page.get("NextToken")
+                if not next_token:
+                    return False
+                kwargs["NextToken"] = next_token
         except ClientError:
             return False
 

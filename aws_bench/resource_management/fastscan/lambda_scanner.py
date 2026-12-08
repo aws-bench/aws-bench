@@ -18,7 +18,9 @@ from typing import Any
 import boto3
 import tenacity
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
+from aws_bench.account_management.preexisting import active_account_config
 from aws_bench.exceptions import AWSBenchError
 from aws_bench.logging.logger import get_logger
 from aws_bench.resource_management.ccapi.models import ScanResult
@@ -26,6 +28,7 @@ from aws_bench.resource_management.fastscan.constants import (
     HOST_INVOKE_READ_TIMEOUT_S,
     LAMBDA_FUNCTION_NAME,
 )
+from aws_bench.resource_management.fastscan.lambda_deploy import ensure_deployed
 from aws_bench.resource_management.fastscan.lambda_protocol import build_event, result_from_wire
 from aws_bench.resource_management.fastscan.manager import FastScanManager
 from aws_bench.resource_management.fastscan.models import FastScanResult
@@ -55,6 +58,27 @@ _INVOKE_CONFIG = Config(
 # fallback). The semaphore queues the excess instead of failing it.
 _MAX_CONCURRENT_INVOKES = 50
 _invoke_semaphore = threading.Semaphore(_MAX_CONCURRENT_INVOKES)
+
+# env init deploys the Lambda. An environment from an older aws-bench version has the Lambda only
+# under its older name, so the first invoke of a later env setup, reset or run deploys it once.
+_deploy_lock = threading.Lock()
+_deployed_on_demand = False
+
+
+def _deploy_missing_function() -> None:
+    """Deploy the discovery Lambda once per process, after an invoke found no function.
+
+    Pre-existing account mode never deploys the Lambda, so the not-found error stays an error.
+    """
+    global _deployed_on_demand
+    if active_account_config() is not None:
+        return
+    with _deploy_lock:
+        if _deployed_on_demand:
+            return
+        logger.info("Fast-scan discovery Lambda %r not found; deploying it", LAMBDA_FUNCTION_NAME)
+        ensure_deployed()
+        _deployed_on_demand = True
 
 
 class LambdaScanTransient(AWSBenchError):
@@ -165,5 +189,9 @@ class LambdaScanner:
             return result_from_wire(result)
         except (LambdaScanTransient, LambdaScanFatal):
             raise  # already classified; don't re-wrap the deterministic one as retryable
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "ResourceNotFoundException":
+                _deploy_missing_function()
+            raise LambdaScanTransient(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 — any invoke/deserialize fault is a retryable fault
             raise LambdaScanTransient(str(exc)) from exc

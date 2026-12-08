@@ -192,3 +192,44 @@ def test_scan_logs_each_failed_lister_host_side(mocker, caplog):
     messages = [r.getMessage() for r in caplog.records]
     assert any("ec2:DescribeVpcs" in m and "AccessDenied" in m for m in messages)
     assert any("s3:ListBuckets" in m and "Throttling" in m for m in messages)
+
+
+def _not_found() -> Exception:
+    from botocore.exceptions import ClientError
+
+    return ClientError(
+        {"Error": {"Code": "ResourceNotFoundException", "Message": "Function not found"}}, "Invoke"
+    )
+
+
+def test_missing_function_is_deployed_once_then_invoked(mocker):
+    """An environment from an older version gets the Lambda on the first invoke that misses it."""
+    raw = FastScanResult(discovered={}, failed={}, empty=set())
+    client = _lambda_client_returning(ok_envelope(raw))
+    client.invoke.side_effect = [_not_found(), client.invoke.return_value]
+    _mgmt_lambda(mocker, client)
+    mocker.patch.object(ls, "_deployed_on_demand", False)
+    mocker.patch.object(ls, "active_account_config", return_value=None)
+    deploy = mocker.patch.object(ls, "ensure_deployed")
+
+    scanner = ls.LambdaScanner(MagicMock(), account_id="111111111111", region_name="us-east-1")
+    scanner.scan_resources(region="us-east-1")
+
+    deploy.assert_called_once_with()
+    assert client.invoke.call_count == 2
+
+
+def test_missing_function_is_not_deployed_in_preexisting_mode(mocker):
+    """Pre-existing account mode never deploys the Lambda, so the scan fails as before."""
+    client = MagicMock()
+    client.invoke.side_effect = _not_found()
+    _mgmt_lambda(mocker, client)
+    mocker.patch.object(ls, "_deployed_on_demand", False)
+    mocker.patch.object(ls, "active_account_config", return_value=(MagicMock(), MagicMock()))
+    deploy = mocker.patch.object(ls, "ensure_deployed")
+
+    scanner = ls.LambdaScanner(MagicMock(), account_id="111111111111", region_name="us-east-1")
+    with pytest.raises(ls.LambdaScanTransient):
+        scanner.scan_resources(region="us-east-1")
+
+    deploy.assert_not_called()

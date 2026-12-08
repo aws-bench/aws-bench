@@ -13,8 +13,13 @@ from __future__ import annotations
 
 # --- Discovery Lambda identity and configuration -----------------------------------------------
 
-LAMBDA_FUNCTION_NAME = "awsbench-fastscan-discovery"
-LAMBDA_ROLE_NAME = "awsbench-fastscan-discovery-role"
+# The Lambda is one function per management account, shared by every environment in it, and each
+# env init redeploys it with the code of the aws-bench version that runs. Versions before
+# ORG_ACCESS_ROLE deploy "awsbench-fastscan-discovery", which can assume only the legacy access
+# role. This version deploys under its own names, so a redeploy by an older version cannot take
+# away its access to accounts that have only ORG_ACCESS_ROLE.
+LAMBDA_FUNCTION_NAME = "awsbench-fastscan-discovery-2"
+LAMBDA_ROLE_NAME = "awsbench-fastscan-discovery-2-role"
 LAMBDA_HANDLER = "aws_bench.resource_management.fastscan.lambda_handler.handler"
 LAMBDA_RUNTIME = "python3.12"
 # 1 full vCPU is ~1769 MB; the sweep's wide thread pool does botocore response parsing (CPU
