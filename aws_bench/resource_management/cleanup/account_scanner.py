@@ -17,6 +17,7 @@ from aws_bench.resource_management.ccapi.manager import CloudControlManager, Res
 from aws_bench.resource_management.ccapi.models import (
     MAX_WORKERS_HEAVY,
     MAX_WORKERS_LIGHT,
+    PROTECTED_IAM_ROLE_NAMES,
     ScanResult,
 )
 from aws_bench.resource_management.ccapi.region_resolvers import RegionResolver
@@ -32,6 +33,8 @@ from aws_bench.resource_management.utils.file_io import write_json
 from aws_bench.resource_management.verify.comparators import filter_aws_managed_resources
 from aws_bench.utils.concurrent import interruptible_executor, raise_if_shutdown
 from aws_bench.utils.credentials_provider import create_regional_session
+
+IAM_ROLE_TYPE = "AWS::IAM::Role"
 
 logger = get_logger(__name__)
 
@@ -414,6 +417,18 @@ class AccountScanner:
                         del filtered[rtype]
                 if excluded:
                     logger.debug(f"Excluded {excluded} pre-setup baseline resource(s)")
+
+            # The access roles are never orphans. An account that aws-bench created before
+            # ORG_ACCESS_ROLE existed gets that role after its baseline snapshot.
+            protected = [
+                i
+                for i in filtered.get(IAM_ROLE_TYPE, [])
+                if i.get("Identifier", "") not in PROTECTED_IAM_ROLE_NAMES
+            ]
+            if protected:
+                filtered[IAM_ROLE_TYPE] = protected
+            else:
+                filtered.pop(IAM_ROLE_TYPE, None)
 
             # Exclude resources whose deletion was deferred this run (eventually
             # consistent), so the post-cleanup scan doesn't report them as orphans and fail cleanup.

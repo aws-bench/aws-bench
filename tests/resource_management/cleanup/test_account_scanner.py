@@ -1019,3 +1019,42 @@ def test_drop_confirmed_absent_handles_types_with_empty_item_lists():
         result = scanner.drop_confirmed_absent(MagicMock(), {"AWS::S3::Bucket": []})
     assert result == {}
     mock_ccm_cls.return_value.resource_exists.assert_not_called()
+
+
+def test_run_never_reports_access_roles_as_orphans(tmp_path):
+    """An access role missing from the baseline is not an orphan; other new roles still are.
+
+    An account that aws-bench created before org-access-execution existed gets that role after
+    its baseline snapshot.
+    """
+    from aws_bench.account_management.constants import LEGACY_ORG_ACCESS_ROLE, ORG_ACCESS_ROLE
+
+    session = MagicMock()
+    scanner = AccountScanner(session)
+    roles = [ORG_ACCESS_ROLE, LEGACY_ORG_ACCESS_ROLE, "scenario-role"]
+
+    with (
+        patch(
+            "aws_bench.resource_management.cleanup.account_scanner.create_regional_session",
+            return_value=session,
+        ),
+        patch(
+            "aws_bench.resource_management.cleanup.account_scanner.make_scanner"
+        ) as mock_scanner_cls,
+        patch(
+            "aws_bench.resource_management.cleanup.account_scanner.RegionResolver"
+        ) as mock_resolver_cls,
+    ):
+        mock_scanner_cls.return_value.scan_resources.return_value = ScanResult(
+            detected={"AWS::IAM::Role": [{"Identifier": r} for r in roles]}, failed={}
+        )
+        mock_resolver_cls.return_value.filter_resources_by_region.return_value = [
+            MagicMock(identifier=r) for r in roles
+        ]
+        result = scanner.run(
+            tmp_path,
+            ["us-east-1"],
+            predeploy_baseline={"AWS::S3::Bucket": [{"Identifier": "default-bucket"}]},
+        )
+
+    assert result.orphaned_resources == {"AWS::IAM::Role": ["scenario-role"]}

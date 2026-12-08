@@ -43,7 +43,7 @@ class Scanner(Protocol):
 def scan_method() -> str:
     """The configured scan backend. Unset → the Lambda scan (host scan only when no account_id)."""
     if active_account_config() is not None and SCAN_METHOD_ENV_VAR not in os.environ:
-        # The shared scanner Lambda assumes OrganizationAccountAccessRole and is
+        # The shared scanner Lambda assumes the aws-bench access role and is
         # deployed in the benchmark-created management account. Neither exists
         # in an externally owned account, so use the same scanner in-process.
         return _FASTSCAN
