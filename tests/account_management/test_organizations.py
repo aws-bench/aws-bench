@@ -353,7 +353,7 @@ def test_ensure_scp_reuses_existing_policy(org_client):
 
     client, mock_boto = org_client
     mock_boto.get_paginator.return_value.paginate.return_value = [
-        {"Policies": [{"Name": "awsbench-protect-org-access-role", "Id": "p-exist"}]}
+        {"Policies": [{"Name": OrganizationsClient.SCP_NAME, "Id": "p-exist"}]}
     ]
     # Return current content matching the desired state (no update needed)
     desired = OrganizationsClient._build_role_protection_policy(PROTECTED_ACCESS_ROLES)
@@ -391,7 +391,7 @@ def test_ensure_scp_skips_when_already_attached(org_client):
 
     client, mock_boto = org_client
     mock_boto.get_paginator.return_value.paginate.return_value = [
-        {"Policies": [{"Name": "awsbench-protect-org-access-role", "Id": "p-exist"}]}
+        {"Policies": [{"Name": OrganizationsClient.SCP_NAME, "Id": "p-exist"}]}
     ]
     desired = OrganizationsClient._build_role_protection_policy(PROTECTED_ACCESS_ROLES)
     mock_boto.describe_policy.return_value = {"Policy": {"Content": desired}}
@@ -429,7 +429,7 @@ def test_ensure_scp_retries_on_policy_type_not_enabled(org_client):
 
     client, mock_boto = org_client
     mock_boto.get_paginator.return_value.paginate.return_value = [
-        {"Policies": [{"Name": "awsbench-protect-org-access-role", "Id": "p-exist"}]}
+        {"Policies": [{"Name": OrganizationsClient.SCP_NAME, "Id": "p-exist"}]}
     ]
     desired = OrganizationsClient._build_role_protection_policy(PROTECTED_ACCESS_ROLES)
     mock_boto.describe_policy.return_value = {"Policy": {"Content": desired}}

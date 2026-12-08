@@ -127,6 +127,7 @@ def test_list_aws_bench_scp_ids_finds_only_aws_bench_policies(org_client):
         {
             "Policies": [
                 {"Name": OrganizationsClient.SCP_NAME, "Id": "p-protect"},
+                {"Name": OrganizationsClient.LEGACY_SCP_NAME, "Id": "p-legacy"},
                 {"Name": "awsbench-region-restrict-lambda-x", "Id": "p-region"},
                 {"Name": "FullAWSAccess", "Id": "p-FullAWSAccess"},
                 {"Name": "customer-guardrail", "Id": "p-customer"},
@@ -134,7 +135,7 @@ def test_list_aws_bench_scp_ids_finds_only_aws_bench_policies(org_client):
         }
     ]
 
-    assert client.list_aws_bench_scp_ids() == ["p-protect", "p-region"]
+    assert client.list_aws_bench_scp_ids() == ["p-protect", "p-legacy", "p-region"]
 
 
 # ── Access role resolution ──
@@ -325,3 +326,74 @@ def test_fastscan_lambda_falls_back_to_legacy_role():
         f"arn:aws:iam::{ACCOUNT_ID}:role/{ORG_ACCESS_ROLE}",
         f"arn:aws:iam::{ACCOUNT_ID}:role/{LEGACY_ORG_ACCESS_ROLE}",
     ]
+
+
+# ── Legacy role-protection SCP ──
+
+
+def _scp_org_client(org_client, policies, attached):
+    """Set up the mocks of ensure_org_role_protection_scp: listed SCPs and their targets."""
+    client, mock_boto = org_client
+    mock_boto.get_paginator.return_value.paginate.return_value = [{"Policies": policies}]
+    mock_boto.enable_policy_type.side_effect = _client_error(
+        "PolicyTypeAlreadyEnabledException", "EnablePolicyType"
+    )
+    mock_boto.describe_organization.return_value = {
+        "Organization": {
+            "Id": "o-abc",
+            "MasterAccountId": MANAGEMENT_ACCOUNT_ID,
+            "MasterAccountEmail": "mgmt@example.com",
+        }
+    }
+    mock_boto.list_roots.return_value = {
+        "Roots": [
+            {
+                "Id": "r-root1",
+                "PolicyTypes": [{"Type": "SERVICE_CONTROL_POLICY", "Status": "ENABLED"}],
+            }
+        ]
+    }
+    desired = OrganizationsClient._build_role_protection_policy(PROTECTED_ACCESS_ROLES)
+    mock_boto.describe_policy.return_value = {"Policy": {"Content": desired}}
+    mock_boto.list_targets_for_policy.side_effect = lambda PolicyId: {
+        "Targets": [{"TargetId": "ou-env"}] if PolicyId in attached else []
+    }
+    return client, mock_boto
+
+
+def test_role_protection_detaches_legacy_scp_after_attaching_current(org_client):
+    """The OU gets the current SCP first, then loses the legacy SCP, whose content stays."""
+    client, mock_boto = _scp_org_client(
+        org_client,
+        [
+            {"Name": OrganizationsClient.SCP_NAME, "Id": "p-current"},
+            {"Name": OrganizationsClient.LEGACY_SCP_NAME, "Id": "p-legacy"},
+        ],
+        attached={"p-legacy"},
+    )
+
+    client.ensure_org_role_protection_scp("ou-env")
+
+    calls = [c[0] for c in mock_boto.method_calls if c[0] in ("attach_policy", "detach_policy")]
+    assert calls == ["attach_policy", "detach_policy"]
+    mock_boto.attach_policy.assert_called_once_with(PolicyId="p-current", TargetId="ou-env")
+    mock_boto.detach_policy.assert_called_once_with(PolicyId="p-legacy", TargetId="ou-env")
+    mock_boto.update_policy.assert_not_called()
+
+
+def test_role_protection_leaves_legacy_scp_on_other_ous(org_client):
+    """The legacy SCP stays where this OU does not have it, so other environments keep it."""
+    client, mock_boto = _scp_org_client(
+        org_client,
+        [
+            {"Name": OrganizationsClient.SCP_NAME, "Id": "p-current"},
+            {"Name": OrganizationsClient.LEGACY_SCP_NAME, "Id": "p-legacy"},
+        ],
+        attached={"p-current"},
+    )
+
+    client.ensure_org_role_protection_scp("ou-env")
+
+    mock_boto.attach_policy.assert_not_called()
+    mock_boto.detach_policy.assert_not_called()
+    mock_boto.update_policy.assert_not_called()

@@ -276,7 +276,13 @@ class OrganizationsClient:
 
     # ── Service Control Policies ──
 
-    SCP_NAME = "awsbench-protect-org-access-role"
+    # The role-protection SCP is one policy per Organization, shared by every environment in it.
+    # Versions of aws-bench before ORG_ACCESS_ROLE write LEGACY_SCP_NAME with content that exempts
+    # only LEGACY_ORG_ACCESS_ROLE, and they rewrite that content on every env init. This version
+    # keeps its content in a policy of its own and never changes the legacy policy, so environments
+    # of both versions can share one Organization.
+    SCP_NAME = "awsbench-protect-access-roles"
+    LEGACY_SCP_NAME = "awsbench-protect-org-access-role"
     SCP_DESCRIPTION = "Prevent child accounts from modifying framework-managed roles"
 
     @retry(
@@ -288,7 +294,8 @@ class OrganizationsClient:
         """Create/update and attach the SCP protecting framework-managed roles.
 
         Reconciles existing policies: if the content diverges from the desired
-        state (e.g. a new role was added), the policy is updated in place.
+        state (e.g. a new role was added), the policy is updated in place. Then
+        detaches the legacy role-protection SCP from the OU.
         """
         self._enable_scp_policy_type()
 
@@ -307,10 +314,24 @@ class OrganizationsClient:
 
         if self._is_policy_attached(policy_id, ou_id):
             logger.debug(f"SCP already attached to OU {ou_id}")
-            return
+        else:
+            self._attach_policy_with_retry(policy_id, ou_id)
+            logger.info(f"Attached SCP {policy_id} to OU {ou_id}")
 
-        self._attach_policy_with_retry(policy_id, ou_id)
-        logger.info(f"Attached SCP {policy_id} to OU {ou_id}")
+        self._detach_legacy_role_protection_scp(ou_id)
+
+    def _detach_legacy_role_protection_scp(self, ou_id: str) -> None:
+        """Detach the legacy role-protection SCP from ``ou_id``, after the current one is attached.
+
+        The legacy SCP denies ORG_ACCESS_ROLE sessions the changes to the CFN ops role that
+        aws-bench makes, and an SCP deny wins over the exemption in the current SCP. The OU keeps
+        the current SCP, so the access roles stay protected.
+        """
+        legacy_id = self._find_scp_by_name(self.LEGACY_SCP_NAME)
+        if legacy_id is None or not self._is_policy_attached(legacy_id, ou_id):
+            return
+        self._client.detach_policy(PolicyId=legacy_id, TargetId=ou_id)
+        logger.info(f"Detached legacy SCP '{self.LEGACY_SCP_NAME}' ({legacy_id}) from OU {ou_id}")
 
     @retry(
         retry=(
@@ -389,7 +410,7 @@ class OrganizationsClient:
         for page in paginator.paginate(Filter="SERVICE_CONTROL_POLICY"):
             for policy in page["Policies"]:
                 name = policy["Name"]
-                if name == self.SCP_NAME or name.startswith(
+                if name in (self.SCP_NAME, self.LEGACY_SCP_NAME) or name.startswith(
                     f"{self.REGION_RESTRICTION_SCP_PREFIX}-"
                 ):
                     ids.append(policy["Id"])
