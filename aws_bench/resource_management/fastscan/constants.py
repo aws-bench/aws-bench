@@ -15,6 +15,57 @@ from __future__ import annotations
 
 LAMBDA_FUNCTION_NAME = "awsbench-fastscan-discovery"
 LAMBDA_ROLE_NAME = "awsbench-fastscan-discovery-role"
+# Optional permissions boundary for LAMBDA_ROLE_NAME (used only when the
+# AWSBENCH_FASTSCAN_ROLE_BOUNDARY setting is true; see lambda_deploy.py).
+#
+# What it is: a customer-managed IAM policy with this exact name, in the management account (the
+# account the role is created in; a boundary must live in the account of its role), at path "/",
+# so its ARN is arn:<partition>:iam::<management-account-id>:policy/<this name>. The partition
+# and account are taken from the deploying credentials' caller identity.
+# aws-bench never creates, reads or changes it. Whoever administers the management account
+# creates it before turning the setting on.
+#
+# What a boundary does: it is an upper limit, not a grant. For this role's identity-based
+# permissions, the role can only do what both those policies AND the boundary allow, whatever is
+# later attached to it or written into it. The role's own policies stay as before
+# (AWSLambdaBasicExecutionRole plus the inline cross-account assume in lambda_deploy.py), so a
+# boundary that allows at least the following leaves the scan unchanged:
+#
+#   {
+#     "Version": "2012-10-17",
+#     "Statement": [
+#       {
+#         "Sid": "WriteFastScanLambdaLogs",
+#         "Effect": "Allow",
+#         "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+#         "Resource": "arn:aws:logs:*:<management-account-id>:log-group:/aws/lambda/awsbench-*"
+#       },
+#       {
+#         "Sid": "AssumeOrganizationAccessRole",
+#         "Effect": "Allow",
+#         "Action": "sts:AssumeRole",
+#         "Resource": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+#       }
+#     ]
+#   }
+#
+# The boundary ARN follows the partition of the deploying credentials, but every other ARN in
+# the FastScan deploy and handler (the managed policy, the inline policy, the access role) is
+# written for the commercial "aws" partition only, so this feature is not a partition switch.
+# The first statement lets the Lambda write its CloudWatch logs; the second lets it assume the
+# Organizations access role in the member accounts it scans. It needs nothing else: the scan's
+# list and describe calls run on those member-account credentials, not on this role. A boundary
+# that allows less makes the discovery Lambda fail: the handler returns the AccessDenied text in
+# an error envelope that the scanner treats as a transient fault, so it shows up as repeated scan
+# failures (retried with backoff) whose final message carries the AccessDenied text. One that
+# allows more weakens the limit.
+#
+# What it does not limit: the boundary must allow sts:AssumeRole on the access role, or the
+# assume is denied and every scan fails. Once the assume succeeds, the boundary does not
+# constrain the member-account session the Lambda obtains with OrganizationAccountAccessRole.
+# Also, a resource-based policy that grants access to the role-session ARN is not limited by the
+# boundary's implicit deny.
+LAMBDA_ROLE_BOUNDARY_POLICY_NAME = "awsbench-fastscan-discovery-boundary"
 LAMBDA_HANDLER = "aws_bench.resource_management.fastscan.lambda_handler.handler"
 LAMBDA_RUNTIME = "python3.12"
 # 1 full vCPU is ~1769 MB; the sweep's wide thread pool does botocore response parsing (CPU
