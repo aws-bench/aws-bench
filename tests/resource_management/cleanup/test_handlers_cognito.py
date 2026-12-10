@@ -144,3 +144,58 @@ def test_domain_not_cleared_fails():
     ):
         result = _run(session)
     assert result.status == HandlerStatus.FAILED
+
+
+def _protected_pool(domain: str | None = None) -> dict:
+    pool = _pool(domain=domain)
+    pool["UserPool"]["DeletionProtection"] = "ACTIVE"
+    return pool
+
+
+def test_inactive_protection_is_not_updated():
+    session, cognito = _session_with_cognito()
+    pool = _pool()
+    pool["UserPool"]["DeletionProtection"] = "INACTIVE"
+    cognito.describe_user_pool.return_value = pool
+    result = _run(session)
+    cognito.update_user_pool.assert_not_called()
+    assert result.status == HandlerStatus.SUCCESS
+
+
+def test_turns_off_deletion_protection_without_domain():
+    session, cognito = _session_with_cognito()
+    cognito.describe_user_pool.return_value = _protected_pool()
+    result = _run(session)
+    cognito.update_user_pool.assert_called_once_with(
+        UserPoolId=_POOL_ID, DeletionProtection="INACTIVE"
+    )
+    cognito.delete_user_pool_domain.assert_not_called()
+    assert result.status == HandlerStatus.SUCCESS
+
+
+def test_turns_off_deletion_protection_then_deletes_domain():
+    session, cognito = _session_with_cognito()
+    cognito.describe_user_pool.side_effect = [_protected_pool(domain="my-app"), _pool()]
+    result = _run(session)
+    cognito.update_user_pool.assert_called_once_with(
+        UserPoolId=_POOL_ID, DeletionProtection="INACTIVE"
+    )
+    cognito.delete_user_pool_domain.assert_called_once_with(Domain="my-app", UserPoolId=_POOL_ID)
+    assert result.status == HandlerStatus.SUCCESS
+
+
+def test_protection_update_error_fails():
+    session, cognito = _session_with_cognito()
+    cognito.describe_user_pool.return_value = _protected_pool(domain="my-app")
+    cognito.update_user_pool.side_effect = _error("AccessDeniedException", "UpdateUserPool")
+    result = _run(session)
+    cognito.delete_user_pool_domain.assert_not_called()
+    assert result.status == HandlerStatus.FAILED
+
+
+def test_pool_gone_before_protection_update_is_skipped():
+    session, cognito = _session_with_cognito()
+    cognito.describe_user_pool.return_value = _protected_pool()
+    cognito.update_user_pool.side_effect = _error("ResourceNotFoundException", "UpdateUserPool")
+    result = _run(session)
+    assert result.status == HandlerStatus.SKIPPED
