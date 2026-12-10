@@ -44,7 +44,7 @@ def _instant_backoff(mocker):
         mocker.patch.object(fn.retry, "wait", tenacity.wait_none())  # type: ignore[attr-defined]
 
 
-BOUNDARY_ARN = "arn:aws:iam::111111111111:policy/awsbench-fastscan-discovery-boundary"
+BOUNDARY_ARN = "arn:aws:iam::111111111111:policy/example-boundary"
 
 
 @pytest.fixture(autouse=True)
@@ -347,52 +347,82 @@ def test_ensure_deployed_does_not_retry_non_conflict_update_error(mocker):
     assert lam.update_function_configuration.call_count == 1  # no retry on a non-conflict error
 
 
-def test_boundary_policy_arn_is_built_from_the_callers_partition_and_account(mocker):
-    """The boundary ARN follows the caller's partition (the rest of the module is commercial)."""
-    sts = MagicMock()
-    sts.get_caller_identity.return_value = {
-        "Arn": "arn:aws-cn:sts::222222222222:assumed-role/SomeRole/s"
-    }
-    mocker.patch.object(dep, "build_client", return_value=sts)
-    mocker.patch.object(dep, "CredentialProvider")
-    assert (
-        dep._boundary_policy_arn()
-        == "arn:aws-cn:iam::222222222222:policy/awsbench-fastscan-discovery-boundary"
-    )
-
-
-@pytest.mark.parametrize("value", [None, "", "0", "false", "No", "OFF", " false "])
-def test_boundary_flag_is_off_when_unset_or_false(monkeypatch, value):
+@pytest.mark.parametrize("value", [None, "", " ", "\t\n "])
+def test_boundary_setting_is_off_when_unset_empty_or_blank(monkeypatch, value):
     if value is not None:
         monkeypatch.setenv(dep.ROLE_BOUNDARY_ENV_VAR, value)
-    assert dep._boundary_enabled() is False
+    assert dep._boundary_arn_from_env() is None
 
 
-@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on", " true "])
-def test_boundary_flag_is_on_for_true_values(monkeypatch, value):
+@pytest.mark.parametrize(
+    "arn",
+    [
+        BOUNDARY_ARN,
+        "arn:aws:iam::111111111111:policy/some/path/boundary",
+        "arn:aws-cn:iam::222222222222:policy/b",
+        "arn:aws-us-gov:iam::222222222222:policy/team+a=b,c.d@e_f-g",
+    ],
+)
+def test_boundary_setting_accepts_a_policy_arn(monkeypatch, arn):
+    monkeypatch.setenv(dep.ROLE_BOUNDARY_ENV_VAR, f"  {arn} ")
+    assert dep._boundary_arn_from_env() == arn
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "true",
+        "false",
+        "0",
+        "1",
+        "yes",
+        "ture",
+        "arn:aws:iam::111111111111:role/awsbench-fastscan-discovery-role",
+        "arn:aws:iam::11111111111:policy/b",
+        "arn:aws:iam::1111111111111:policy/b",
+        "arn:aws:iam::11111111111a:policy/b",
+        "arn:aws:iam:::policy/b",
+        "arn:aws:iam::111111111111:policy/",
+        "arn:aws:iam::111111111111:policy/b/",
+        "arn:aws:iam::111111111111:policy/b trailing",
+        "arn:aws:iam::111111111111:policy/b\nextra",
+        "arn:aws:s3::111111111111:policy/b",
+        "arn:aws:iam::aws:policy/ReadOnlyAccess",
+    ],
+)
+def test_boundary_setting_rejects_anything_that_is_not_a_policy_arn(monkeypatch, value):
     monkeypatch.setenv(dep.ROLE_BOUNDARY_ENV_VAR, value)
-    assert dep._boundary_enabled() is True
+    with pytest.raises(dep.RoleBoundaryError) as err:
+        dep._boundary_arn_from_env()
+    assert dep.ROLE_BOUNDARY_ENV_VAR in str(err.value)
+    assert repr(value) in str(err.value)
 
 
-def test_boundary_flag_rejects_a_typo_and_shows_the_raw_value(monkeypatch):
+def test_boundary_setting_error_shows_the_value_as_typed(monkeypatch):
     monkeypatch.setenv(dep.ROLE_BOUNDARY_ENV_VAR, "  TuRe ")
-    with pytest.raises(ValueError, match=dep.ROLE_BOUNDARY_ENV_VAR) as err:
-        dep._boundary_enabled()
+    with pytest.raises(dep.RoleBoundaryError, match=dep.ROLE_BOUNDARY_ENV_VAR) as err:
+        dep._boundary_arn_from_env()
     assert "'  TuRe '" in str(err.value)
 
 
-def _deploy(mocker, monkeypatch, iam, *, flag: str | None, function_exists=False) -> MagicMock:
-    """Run ensure_deployed against ``iam``; returns the stub that supplies the boundary ARN."""
+def test_a_leftover_true_value_fails_the_deploy_before_any_iam_write(mocker, monkeypatch):
+    iam = _iam_mock(role_exists=False)
+    with pytest.raises(dep.RoleBoundaryError):
+        _deploy(mocker, monkeypatch, iam, flag="true")
+    assert _write_calls(iam) == []
+    iam.get_role.assert_not_called()
+
+
+def _deploy(mocker, monkeypatch, iam, *, flag: str | None, function_exists=False) -> None:
+    """Run ensure_deployed against ``iam`` with the boundary setting at ``flag``."""
     if flag is not None:
         monkeypatch.setenv(dep.ROLE_BOUNDARY_ENV_VAR, flag)
     lam = _lam_mock()
     if function_exists:
         lam.create_function.side_effect = lam.exceptions.ResourceConflictException()
-    arn_stub = mocker.patch.object(dep, "_boundary_policy_arn", return_value=BOUNDARY_ARN)
     mocker.patch.object(dep, "_clients", return_value=(lam, iam))
     mocker.patch.object(dep, "_build_zip", return_value=b"zip")
     dep.ensure_deployed()
-    return arn_stub
 
 
 def _role_with_boundary(iam: MagicMock, boundary: str | None) -> None:
@@ -417,22 +447,21 @@ def _write_calls(iam: MagicMock) -> list[str]:
     return [c[0] for c in iam.method_calls if c[0] in _IAM_WRITES]
 
 
-def test_flag_off_creates_the_role_without_a_boundary_and_never_asks_sts(mocker, monkeypatch):
+def test_setting_unset_creates_the_role_without_a_boundary(mocker, monkeypatch):
     iam = _iam_mock(role_exists=False)
 
-    arn_stub = _deploy(mocker, monkeypatch, iam, flag=None)
+    _deploy(mocker, monkeypatch, iam, flag=None)
 
     iam.create_role.assert_called_once_with(
         RoleName=dep.LAMBDA_ROLE_NAME, AssumeRolePolicyDocument=dep._assume_role_policy()
     )
     assert _write_calls(iam) == ["create_role", "attach_role_policy", "put_role_policy"]
-    arn_stub.assert_not_called()
 
 
-def test_flag_off_leaves_an_existing_role_without_a_boundary(mocker, monkeypatch):
+def test_setting_blank_leaves_an_existing_role_without_a_boundary(mocker, monkeypatch):
     iam = _iam_mock(role_exists=True)
 
-    _deploy(mocker, monkeypatch, iam, flag="false", function_exists=True)
+    _deploy(mocker, monkeypatch, iam, flag="  ", function_exists=True)
 
     assert _write_calls(iam) == [
         "update_assume_role_policy",
@@ -446,9 +475,10 @@ def test_disabling_after_enabling_leaves_the_boundary_attached(mocker, monkeypat
     iam = _iam_mock(role_exists=True, attached=["arn:aws:iam::aws:policy/Extra"])
     _role_with_boundary(iam, BOUNDARY_ARN)
 
-    arn_stub = _deploy(mocker, monkeypatch, iam, flag="false", function_exists=True)
+    _deploy(mocker, monkeypatch, iam, flag="", function_exists=True)
 
-    arn_stub.assert_not_called()
+    iam.put_role_permissions_boundary.assert_not_called()
+    iam.delete_role_permissions_boundary.assert_not_called()
     # The rest of the reconcile still happens as it does without the setting.
     assert _write_calls(iam) == [
         "update_assume_role_policy",
@@ -458,10 +488,10 @@ def test_disabling_after_enabling_leaves_the_boundary_attached(mocker, monkeypat
     ]
 
 
-def test_flag_on_creates_the_role_with_the_boundary(mocker, monkeypatch):
+def test_setting_creates_the_role_with_the_boundary(mocker, monkeypatch):
     iam = _iam_mock(role_exists=False)
 
-    _deploy(mocker, monkeypatch, iam, flag="true")
+    _deploy(mocker, monkeypatch, iam, flag=BOUNDARY_ARN)
 
     iam.create_role.assert_called_once_with(
         RoleName=dep.LAMBDA_ROLE_NAME,
@@ -471,10 +501,10 @@ def test_flag_on_creates_the_role_with_the_boundary(mocker, monkeypatch):
     assert _write_calls(iam) == ["create_role", "attach_role_policy", "put_role_policy"]
 
 
-def test_flag_on_sets_a_missing_boundary_before_any_other_write(mocker, monkeypatch):
+def test_setting_sets_a_missing_boundary_before_any_other_write(mocker, monkeypatch):
     iam = _iam_mock(role_exists=True)
 
-    _deploy(mocker, monkeypatch, iam, flag="1", function_exists=True)
+    _deploy(mocker, monkeypatch, iam, flag=BOUNDARY_ARN, function_exists=True)
 
     iam.put_role_permissions_boundary.assert_called_once_with(
         RoleName=dep.LAMBDA_ROLE_NAME, PermissionsBoundary=BOUNDARY_ARN
@@ -488,11 +518,11 @@ def test_flag_on_sets_a_missing_boundary_before_any_other_write(mocker, monkeypa
     ]
 
 
-def test_flag_on_does_not_rebind_a_role_that_already_has_the_boundary(mocker, monkeypatch):
+def test_setting_does_not_rebind_a_role_that_already_has_the_boundary(mocker, monkeypatch):
     iam = _iam_mock(role_exists=True)
     _role_with_boundary(iam, BOUNDARY_ARN)
 
-    _deploy(mocker, monkeypatch, iam, flag="on", function_exists=True)
+    _deploy(mocker, monkeypatch, iam, flag=BOUNDARY_ARN, function_exists=True)
 
     assert _write_calls(iam) == [
         "update_assume_role_policy",
@@ -501,13 +531,13 @@ def test_flag_on_does_not_rebind_a_role_that_already_has_the_boundary(mocker, mo
     ]
 
 
-def test_flag_on_refuses_a_different_boundary_before_any_write(mocker, monkeypatch):
+def test_setting_refuses_a_different_boundary_before_any_write(mocker, monkeypatch):
     other = "arn:aws:iam::111111111111:policy/stricter-boundary"
     iam = _iam_mock(role_exists=True, attached=["arn:aws:iam::aws:policy/Extra"])
     _role_with_boundary(iam, other)
 
     with pytest.raises(dep.RoleBoundaryError) as err:
-        _deploy(mocker, monkeypatch, iam, flag="true", function_exists=True)
+        _deploy(mocker, monkeypatch, iam, flag=BOUNDARY_ARN, function_exists=True)
 
     message = str(err.value)
     assert other in message
@@ -522,19 +552,19 @@ def test_role_boundary_error_is_an_aws_bench_error():
 
 
 @pytest.mark.parametrize("code", ["NoSuchEntity", "InvalidInput", "AccessDenied"])
-def test_flag_on_wraps_a_boundary_rejection_on_create(mocker, monkeypatch, code):
+def test_setting_wraps_a_boundary_rejection_on_create(mocker, monkeypatch, code):
     """A role created without its boundary would be unbounded, so the deploy must fail."""
     iam = _iam_mock(role_exists=False)
     cause = _client_error(code, "CreateRole")
     iam.create_role.side_effect = cause
 
     with pytest.raises(dep.RoleBoundaryError) as err:
-        _deploy(mocker, monkeypatch, iam, flag="true")
+        _deploy(mocker, monkeypatch, iam, flag=BOUNDARY_ARN)
 
     assert err.value.__cause__ is cause
     for text in (
         dep.ROLE_BOUNDARY_ENV_VAR,
-        dep.LAMBDA_ROLE_BOUNDARY_POLICY_NAME,
+        BOUNDARY_ARN,
         "iam:PutRolePermissionsBoundary",
         "iam:CreateRole",
         "CreateRole: " + code,
@@ -548,37 +578,37 @@ def test_flag_on_wraps_a_boundary_rejection_on_create(mocker, monkeypatch, code)
 
 
 @pytest.mark.parametrize("code", ["NoSuchEntity", "InvalidInput", "AccessDenied"])
-def test_flag_on_wraps_a_boundary_rejection_on_put(mocker, monkeypatch, code):
+def test_setting_wraps_a_boundary_rejection_on_put(mocker, monkeypatch, code):
     iam = _iam_mock(role_exists=True)
     cause = _client_error(code, "PutRolePermissionsBoundary")
     iam.put_role_permissions_boundary.side_effect = cause
 
     with pytest.raises(dep.RoleBoundaryError) as err:
-        _deploy(mocker, monkeypatch, iam, flag="true", function_exists=True)
+        _deploy(mocker, monkeypatch, iam, flag=BOUNDARY_ARN, function_exists=True)
 
     assert err.value.__cause__ is cause
-    for text in (dep.ROLE_BOUNDARY_ENV_VAR, dep.LAMBDA_ROLE_BOUNDARY_POLICY_NAME):
+    for text in (dep.ROLE_BOUNDARY_ENV_VAR, BOUNDARY_ARN):
         assert text in str(err.value)
     # A missing boundary policy must not be mistaken for a missing role and routed to create_role.
     iam.create_role.assert_not_called()
     iam.update_assume_role_policy.assert_not_called()
 
 
-def test_flag_on_leaves_other_iam_errors_unwrapped(mocker, monkeypatch):
+def test_setting_leaves_other_iam_errors_unwrapped(mocker, monkeypatch):
     create = _iam_mock(role_exists=False)
     create.create_role.side_effect = _client_error("ServiceFailure", "CreateRole")
     with pytest.raises(ClientError):
-        _deploy(mocker, monkeypatch, create, flag="true")
+        _deploy(mocker, monkeypatch, create, flag=BOUNDARY_ARN)
 
     put = _iam_mock(role_exists=True)
     put.put_role_permissions_boundary.side_effect = _client_error(
         "Throttling", "PutRolePermissionsBoundary"
     )
     with pytest.raises(ClientError):
-        _deploy(mocker, monkeypatch, put, flag="true", function_exists=True)
+        _deploy(mocker, monkeypatch, put, flag=BOUNDARY_ARN, function_exists=True)
 
 
-def test_flag_off_leaves_create_role_errors_unwrapped(mocker, monkeypatch):
+def test_setting_unset_leaves_create_role_errors_unwrapped(mocker, monkeypatch):
     iam = _iam_mock(role_exists=False)
     iam.create_role.side_effect = _client_error("AccessDenied", "CreateRole")
 

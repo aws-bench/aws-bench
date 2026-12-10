@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import zipfile
 from pathlib import Path
 
@@ -25,7 +26,6 @@ from aws_bench.resource_management.fastscan.constants import (
     LAMBDA_FUNCTION_TIMEOUT_S,
     LAMBDA_HANDLER,
     LAMBDA_MEMORY_MB,
-    LAMBDA_ROLE_BOUNDARY_POLICY_NAME,
     LAMBDA_ROLE_NAME,
     LAMBDA_RUNTIME,
 )
@@ -40,41 +40,21 @@ logger = get_logger(__name__)
 # session policy), matching the host scan path.
 _BASIC_EXEC_ARN = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 
-# Opt-in switch for the permissions boundary on the discovery role. The policy, what it must
-# contain and what it limits are described at LAMBDA_ROLE_BOUNDARY_POLICY_NAME in constants.py.
-#
-# - Unset or false ("", 0, false, no, off): the deploy does not set or check a boundary. With the
-#   setting off, the IAM calls and their parameters are the same as before this setting existed.
-#   Turning the setting off does NOT detach a boundary that was set earlier: the role keeps it
-#   until an operator detaches it on the role by hand.
-# - True (1, true, yes, on): a new role is created with the boundary; an existing role without
-#   one gets it with iam:PutRolePermissionsBoundary before any other change; for an existing
-#   role that already has this boundary the boundary is left as it is and the role is still
-#   reconciled (trust policy, managed policies, inline policy) as on any run; an existing role
-#   with a different boundary is refused, before any write, and left untouched. The management
-#   account must already hold the policy. If IAM rejects the boundary on create or put (for
-#   example the policy is missing or the call is denied) the deploy fails with RoleBoundaryError
-#   instead of leaving the role without its limit.
-# - Anything else raises, so a typo cannot turn the boundary off. This differs from the
-#   AWSBENCH_SCAN_METHOD knob (scanner.py), which warns and falls back to a default: a security
-#   control must not fall back silently.
-#
-# The credentials that deploy the role need iam:PutRolePermissionsBoundary on the role (and
-# iam:CreateRole with a boundary), and their IAM policies may require the boundary on
-# iam:CreateRole, iam:PutRolePolicy, iam:UpdateAssumeRolePolicy and iam:AttachRolePolicy (the
-# iam:PermissionsBoundary condition key). Setting the boundary first, and passing it on create,
-# is what lets such policies allow the rest of the deploy.
-#
-# Compatibility with the code before this setting existed: with the setting unset or false the
-# IAM calls and their parameters are the same. One exception-routing detail differs: only the
-# get_role call decides "role missing, create it"; a NoSuchEntity raised later by
-# update_assume_role_policy or the managed-policy reconcile now propagates instead of routing to
-# create_role, because a role that vanished mid-deploy is a concurrent change, not a reason to
-# create a role on top of it.
-ROLE_BOUNDARY_ENV_VAR = "AWSBENCH_FASTSCAN_ROLE_BOUNDARY"
-_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
-_FALSE_VALUES = frozenset({"", "0", "false", "no", "off"})
-
+# Optional permissions boundary on the discovery role (docs/getting-started.md, fast-scan role
+# boundary). The setting holds the boundary policy ARN; unset, empty or whitespace-only means off
+# (no boundary is set or checked, and the IAM calls are those of a deploy without this feature).
+# Any other value must be an IAM managed policy ARN, else RoleBoundaryError (fail closed: a
+# leftover value such as "true" is never used and never turns the control off). With a boundary:
+# a new role is created with it; an existing role without one gets it before any other write; the
+# same boundary is left as is and the role is still reconciled; a different one is refused before
+# any write. Turning the setting off does NOT detach a boundary set earlier.
+# Exception routing: only get_role decides "role missing, create it"; a NoSuchEntity from a later
+# call propagates, since a role that vanished mid-deploy is a concurrent change.
+ROLE_BOUNDARY_ENV_VAR = "AWSBENCH_FASTSCAN_ROLE_BOUNDARY_ARN"
+# arn:<partition>:iam::<12-digit account>:policy/<name> or policy/<path>/<name>
+_BOUNDARY_ARN_RE = re.compile(
+    r"arn:aws[a-z-]*:iam::[0-9]{12}:policy/[A-Za-z0-9_+=,.@-]+(?:/[A-Za-z0-9_+=,.@-]+)*"
+)
 # IAM error codes that mean "the boundary was not accepted" on CreateRole (with a boundary) and
 # PutRolePermissionsBoundary: the policy is missing or invalid, or the call is denied. Any other
 # IAM error keeps propagating as the original ClientError.
@@ -133,31 +113,22 @@ def _clients() -> tuple[object, object]:
     return build_client(mgmt, "lambda"), build_client(mgmt, "iam")
 
 
-def _boundary_enabled() -> bool:
-    """True when ``ROLE_BOUNDARY_ENV_VAR`` asks for the boundary; a typo raises, not disables."""
-    raw = os.environ.get(ROLE_BOUNDARY_ENV_VAR, "")
-    value = raw.strip().lower()
-    if value in _TRUE_VALUES:
-        return True
-    if value in _FALSE_VALUES:
-        return False
-    raise ValueError(
-        f"Unrecognized {ROLE_BOUNDARY_ENV_VAR}={raw!r}; use one of "
-        f"{sorted(_TRUE_VALUES | _FALSE_VALUES - {''})}"
-    )
+def _boundary_arn_from_env() -> str | None:
+    """The boundary policy ARN from ``ROLE_BOUNDARY_ENV_VAR``; ``None`` when unset or blank.
 
-
-def _boundary_policy_arn() -> str:
-    """ARN of the boundary policy in the management account the deploy runs against.
-
-    Built from the caller's own identity (partition and account), never from configuration, so
-    the boundary comes from the account that owns the role. The partition follows the caller;
-    the other ARNs in this module are written for the commercial partition only.
+    Raises ``RoleBoundaryError`` for any other value that is not an IAM managed policy ARN.
     """
-    sts = build_client(CredentialProvider.get().get_management_session(), "sts")
-    caller_arn = sts.get_caller_identity()["Arn"]  # type: ignore[attr-defined]
-    _, partition, _, _, account, *_ = caller_arn.split(":")
-    return f"arn:{partition}:iam::{account}:policy/{LAMBDA_ROLE_BOUNDARY_POLICY_NAME}"
+    raw = os.environ.get(ROLE_BOUNDARY_ENV_VAR, "")
+    value = raw.strip()
+    if not value:
+        return None
+    if not _BOUNDARY_ARN_RE.fullmatch(value):
+        raise RoleBoundaryError(
+            f"{ROLE_BOUNDARY_ENV_VAR}={raw!r} is not an IAM managed policy ARN "
+            f"(arn:<partition>:iam::<12-digit account>:policy/<name>). Set it to the ARN of the "
+            f"boundary policy, or unset it to deploy without a boundary."
+        )
+    return value
 
 
 def _boundary_rejected(boundary_arn: str, operation: str, exc: ClientError) -> RoleBoundaryError:
@@ -165,10 +136,10 @@ def _boundary_rejected(boundary_arn: str, operation: str, exc: ClientError) -> R
     code = exc.response.get("Error", {}).get("Code", "")
     return RoleBoundaryError(
         f"IAM rejected {operation} on {LAMBDA_ROLE_NAME} while applying the permissions boundary "
-        f"{boundary_arn} ({operation}: {code}). {ROLE_BOUNDARY_ENV_VAR} is on. The cause may be "
-        f"the boundary (the management account must hold a policy named "
-        f"{LAMBDA_ROLE_BOUNDARY_POLICY_NAME}) or missing permissions (the deploying credentials "
-        f"need iam:CreateRole with a boundary and iam:PutRolePermissionsBoundary). Check both, "
+        f"{boundary_arn} ({operation}: {code}). {ROLE_BOUNDARY_ENV_VAR} is set. The cause may be "
+        f"the boundary (the management account must hold that policy) or missing permissions "
+        f"(the deploying credentials need iam:CreateRole with a boundary and "
+        f"iam:PutRolePermissionsBoundary). Check both, "
         f"or unset {ROLE_BOUNDARY_ENV_VAR}."
     )
 
@@ -190,8 +161,8 @@ def _ensure_boundary(iam: object, role: dict, boundary_arn: str) -> None:
         raise RoleBoundaryError(
             f"{LAMBDA_ROLE_NAME} already has the permissions boundary {current}, which is not "
             f"the expected {boundary_arn}. Refusing to replace it. Either detach the existing "
-            f"boundary on the role by hand, or unset {ROLE_BOUNDARY_ENV_VAR} (or set it to "
-            f"false) so the deploy does not manage the boundary."
+            f"boundary on the role by hand, or unset {ROLE_BOUNDARY_ENV_VAR} so the "
+            f"deploy does not manage the boundary."
         )
     try:
         iam.put_role_permissions_boundary(  # type: ignore[attr-defined]
@@ -429,7 +400,7 @@ def ensure_deployed() -> None:
         "Deploying fast-scan discovery Lambda %r to the management account", LAMBDA_FUNCTION_NAME
     )
     lam, iam = _clients()
-    role_arn = _ensure_role(iam, _boundary_policy_arn() if _boundary_enabled() else None)
+    role_arn = _ensure_role(iam, _boundary_arn_from_env())
     code = _build_zip()
     try:
         _create_function(lam, role_arn, code)
