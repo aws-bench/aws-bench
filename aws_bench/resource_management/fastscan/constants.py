@@ -15,6 +15,11 @@ from __future__ import annotations
 
 LAMBDA_FUNCTION_NAME = "awsbench-fastscan-discovery"
 LAMBDA_ROLE_NAME = "awsbench-fastscan-discovery-role"
+# LAMBDA_ROLE_NAME can carry an optional customer-owned permissions boundary, chosen with the
+# AWSBENCH_FASTSCAN_ROLE_BOUNDARY_ARN setting (see lambda_deploy.py). aws-bench never creates or
+# changes the policy. The boundary must allow sts:AssumeRole on the org access role, or every
+# scan fails; it does not constrain the member-account session obtained after the assume.
+# The policy to create is in docs/getting-started.md (fast-scan role boundary).
 LAMBDA_HANDLER = "aws_bench.resource_management.fastscan.lambda_handler.handler"
 LAMBDA_RUNTIME = "python3.12"
 # 1 full vCPU is ~1769 MB; the sweep's wide thread pool does botocore response parsing (CPU

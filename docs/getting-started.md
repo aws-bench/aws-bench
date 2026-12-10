@@ -144,6 +144,44 @@ If step 4 produces per-trial rewards (see [Checking results](#checking-results))
 
 > **Note:** `env init` opts managed accounts into their declared opt-in regions from the management account and waits up to 30 minutes; AWS enablement can take hours, so after a timeout rerun `env init` to resume. Only scenarios that declare an opt-in region make these calls; for them the management-account credentials need `organizations:EnableAWSServiceAccess`, `account:GetRegionOptStatus`, and `account:EnableRegion`. Pre-existing accounts must have their regions enabled already. Service-quota increases may also need approval: `--wait-for-quotas` blocks until they're ready; without it, check status later with `aws-bench env show`.
 
+### Optional: permissions boundary on the discovery role
+
+By default `env init` deploys a discovery Lambda and its execution role (`awsbench-fastscan-discovery-role`) in the management account. You can cap that role with an IAM permissions boundary that you own. This is optional and off by default.
+
+> **Note:** The setting only has an effect when the Lambda scan backend is used (`AWSBENCH_SCAN_METHOD` unset or `fastscan-lambda`) and the environment is not in pre-existing-account mode, because only then does `env init` deploy the role. With `fastscan` or `ccapi`, or with pre-existing accounts, the setting is ignored and its value is not validated.
+
+- **Setting:** `AWSBENCH_FASTSCAN_ROLE_BOUNDARY_ARN`, set to the ARN of the boundary policy, for example `arn:aws:iam::<management-account-id>:policy/my-fastscan-boundary` (a policy path is allowed). Setting it is the opt-in. Unset, empty or whitespace-only turns the feature off. Any other value must look like an IAM managed policy ARN (`arn:<partition>:iam::<12-digit account>:policy/<name>`). Anything else, including `true`, `false`, `0` or `yes`, stops the deploy with an error that names the setting and shows the value as typed, so it is never used and never turns the boundary off.
+- **Policy you create first:** a customer-managed policy with any name you choose, in the **management account**, the account where the role is created (IAM requires a boundary to be in the same account as its role). aws-bench never creates or changes it. Create it from the JSON below, for example with `aws iam create-policy --policy-name <name> --policy-document file://boundary.json`, using credentials for the management account. Only the boundary ARN follows the partition you give it; the other ARNs in the fast-scan deploy are written for the commercial `aws` partition.
+- **Extra permissions for the deploying credentials:** `iam:PutRolePermissionsBoundary` on the role, and `iam:CreateRole` with a boundary. If your own IAM policies require the boundary through the `iam:PermissionsBoundary` condition key, aws-bench sets it first (and passes it on create) so the other role writes are allowed.
+- **What the policy must allow:** the role itself needs only CloudWatch Logs writes (it carries `AWSLambdaBasicExecutionRole`) and `sts:AssumeRole` on the Organizations access role in member accounts (an inline policy). The discovery calls run on the assumed member-account credentials, not on this role. A boundary that allows at least the following leaves the scan unchanged:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": "arn:aws:logs:*:<management-account-id>:log-group:/aws/lambda/awsbench-*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+    }
+  ]
+}
+```
+
+- **Role without a boundary:** `env init` sets the boundary before it changes anything else on the role.
+- **Role with the same boundary:** the boundary is left as it is. The trust policy, managed-policy attachments and inline policy are still reconciled, as on any run.
+- **Role with a different boundary:** `env init` refuses, before making any change to the role. The error names the existing boundary, the one from the setting and the setting. Detach the existing boundary on the role by hand, or unset the setting.
+- **Missing policy or denied call:** the deploy fails with an error that names the setting, the boundary ARN and the permissions needed (the cause may be the boundary or missing permissions; the message does not say which), with the IAM error attached as the cause.
+- **Disabling:** turning the setting off (unset or empty) only stops the deploy from setting or checking the boundary. It does **not** detach a boundary that was set earlier. To remove it, detach it manually on `awsbench-fastscan-discovery-role`.
+- **What the boundary does not cover:** it must allow `sts:AssumeRole` on the access role, or every scan fails. Once the assume succeeds, the boundary does not constrain the member-account session the Lambda obtains, so it does not cap what the scan can do inside member accounts. A resource-based policy that grants access directly to the role-session ARN is also not limited by the boundary.
+- **Boundary too narrow:** the Lambda returns the `AccessDenied` text in an error that the scanner treats as a transient fault, so scans fail repeatedly with backoff and the final message contains `AccessDenied`. Check the boundary first.
+- **Rerunning:** `env init` can be rerun safely. Each run re-reads the role, leaves a matching boundary alone, sets a missing one, refuses a different one, rewrites the trust and inline policies, and updates the function in place. A transient `AccessDenied` right after the boundary is written can happen when the deploying principal's own policy is conditioned on the permissions boundary, because IAM changes take a moment to propagate. aws-bench does not retry it; rerun `env init`.
+
 ### Example agent and model IDs
 
 Pass these to `-a` / `-m` (use a model your account can access):
