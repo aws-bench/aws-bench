@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.1.0](https://github.com/aws-bench/aws-bench/compare/v1.0.0...v1.1.0) (2026-12-11)
+
+
+### Features
+
+* **agents:** rewrite a plugin's MCP endpoint after install (Claude Code, Codex) ([#149](https://github.com/aws-bench/aws-bench/issues/149)) ([c4414aa](https://github.com/aws-bench/aws-bench/commit/c4414aa0f8e467ba460170eb4bec0465e0bba017))
+* **fastscan:** optionally bound the discovery role with a permissions boundary ([#178](https://github.com/aws-bench/aws-bench/issues/178)) ([d58268c](https://github.com/aws-bench/aws-bench/commit/d58268cfc7149a35474e9e9ce6682e79cdc36687))
+* **fastscan:** skip GameLift-related resources during scanning ([#162](https://github.com/aws-bench/aws-bench/issues/162)) ([a320554](https://github.com/aws-bench/aws-bench/commit/a320554edf00f98167936111c8ef07d5053e5e1f))
+* **ledger:** record the real error type and per-scenario failures ([#137](https://github.com/aws-bench/aws-bench/issues/137)) ([887c7c6](https://github.com/aws-bench/aws-bench/commit/887c7c65f2f4162d698889afc68b7df0e999b6b1))
+* **registry:** add the env-lifecycle-smoke dataset ([#175](https://github.com/aws-bench/aws-bench/issues/175)) ([ee12faa](https://github.com/aws-bench/aws-bench/commit/ee12faa4435a0da5dd8dcef0041642039edbc9c3))
+* **scenario:** allow several accounts per scenario, and limit the agent to its own with agent_account_tags ([#135](https://github.com/aws-bench/aws-bench/issues/135)) ([41844d7](https://github.com/aws-bench/aws-bench/commit/41844d72ae579156aec10b3f32e6ded9d9190d30))
+* **task:** [concurrency] skip_framework_reset, to skip the post-trial framework reset when post_invoke succeeds ([#136](https://github.com/aws-bench/aws-bench/issues/136)) ([8c6d8de](https://github.com/aws-bench/aws-bench/commit/8c6d8ded0d47f58bde4a27e2c987242b923e845e))
+
+
+### Bug Fixes
+
+* **agents:** add a Codex bedrock_region kwarg, over AWS_REGION ([#158](https://github.com/aws-bench/aws-bench/issues/158)) ([fd049f6](https://github.com/aws-bench/aws-bench/commit/fd049f68ee0318483ef3f17a2a372324e2604bc0))
+* **agents:** pin Codex bedrock region so the trial's task region doesn't override it ([#122](https://github.com/aws-bench/aws-bench/issues/122)) ([f15d36c](https://github.com/aws-bench/aws-bench/commit/f15d36c20e939ccc56317007769dbe850f87da36))
+* **cleanup:** defer requester-managed ENIs and their subnet associations on reset ([#121](https://github.com/aws-bench/aws-bench/issues/121)) ([7799c6f](https://github.com/aws-bench/aws-bench/commit/7799c6f36f2b45c3052f0774646a9bcffd9e3ca9))
+* **cleanup:** delete a stack-managed Kinesis Analytics app through its stack ([#145](https://github.com/aws-bench/aws-bench/issues/145)) ([f2a4598](https://github.com/aws-bench/aws-bench/commit/f2a4598700301b274ebeb362c3447e3a7241b039))
+* **codex:** harden aws-mcp startup, env passthrough, and pin proxy ([#80](https://github.com/aws-bench/aws-bench/issues/80)) ([600ea09](https://github.com/aws-bench/aws-bench/commit/600ea09a4a3f32c438651b62d7b248d2fa6283bf))
+* **fastscan:** do not attribute private ECR repos to PublicPremiumRepository ([#174](https://github.com/aws-bench/aws-bench/issues/174)) ([59f474d](https://github.com/aws-bench/aws-bench/commit/59f474d4b648cb6ffd22b6d2f9995bd79bec1c63))
+* **fastscan:** skip default-NACL associations in every VPC, not just the default VPC ([#124](https://github.com/aws-bench/aws-bench/issues/124)) ([3e29699](https://github.com/aws-bench/aws-bench/commit/3e2969926183335368adadc3ac9fdacbb63c71f1))
+* **init:** retry SCP AttachPolicy on ConcurrentModificationException ([#170](https://github.com/aws-bench/aws-bench/issues/170)) ([064c947](https://github.com/aws-bench/aws-bench/commit/064c947607ae242f461c8e2d1bc3856ec0f4150f))
+* **integration:** Mask account IDs in failure output ([#165](https://github.com/aws-bench/aws-bench/issues/165)) ([47f87d2](https://github.com/aws-bench/aws-bench/commit/47f87d26fca1ae4fa8634275417fcfda6318b884))
+* **kiro:** remove unsupported installer flags ([#150](https://github.com/aws-bench/aws-bench/issues/150)) ([e4bd657](https://github.com/aws-bench/aws-bench/commit/e4bd657a2a1dcdc5e7af3a5fa741a397716e1517))
+* **reset:** flag the account contaminated when reset.sh fails ([#148](https://github.com/aws-bench/aws-bench/issues/148)) ([4458c25](https://github.com/aws-bench/aws-bench/commit/4458c25aa32da629b4098e2437af843ffdd2c79d))
+* **scp:** exempt aws-mcp from the region-restriction SCP ([#134](https://github.com/aws-bench/aws-bench/issues/134)) ([9df3de8](https://github.com/aws-bench/aws-bench/commit/9df3de80c95eeb86f12348ac9e44e2087b514c96))
+
 ## [1.0.0](https://github.com/aws-bench/aws-bench/compare/v0.7.0...v1.0.0) (2026-10-20)
 
 
