@@ -216,7 +216,7 @@ aws-bench provisions disposable AWS accounts under an AWS Organization, so it ne
 
 - **Region:** set `AWS_REGION=us-east-1` before running aws-bench — it expects the `us-east-1` region. Also export `AWS_DEFAULT_REGION=us-east-1` in your shell so your own AWS CLI/SDK calls resolve to the same region.
 - **Minimal permissions:** the exact IAM policy required is documented in `docs/getting-started`.
-- **Model access:** agents call an LLM provider of your choice — aws-bench does not require any particular one. If you run models on **Amazon Bedrock**, the `aws-bench env creds` command generates a bearer token as a convenience; ensure your account has access to the models you intend to evaluate. Agents using other providers can ignore this command and supply their own credentials.
+- **Model access:** agents call an LLM provider of your choice — aws-bench does not require any particular one. If you run models on **Amazon Bedrock**, the `aws-bench env creds` command generates a bearer token as a convenience; ensure your account has access to the models you intend to evaluate. The token is passed to the agent. `env creds` limits it to model inference in the account that minted it, as long as `bedrock-api-user` holds no other policy or group (see `docs/getting-started`). Agents using other providers can ignore this command and supply their own credentials.
 
 ## Troubleshooting
 

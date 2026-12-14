@@ -2,8 +2,14 @@
 
 Generates long-term Bedrock API keys via IAM service-specific credentials,
 cached in SSM Parameter Store.
+
+The key is handed to the agent under test, so the IAM user behind it gets an
+inference-only inline policy (``INFERENCE_POLICY_DOCUMENT``), never a broad
+managed policy. Any permission on ``bedrock-api-user`` is a permission the agent
+holds in the account that minted the key.
 """
 
+import json
 import time
 import urllib.error
 import urllib.request
@@ -19,7 +25,66 @@ logger = get_logger(__name__)
 
 IAM_USER_NAME = "bedrock-api-user"
 SERVICE_NAME = "bedrock.amazonaws.com"
-POLICY_ARN = "arn:aws:iam::aws:policy/AmazonBedrockFullAccess"
+# Earlier versions attached this managed policy. It is detached on every run
+# because it grants Bedrock admin (delete models, disable invocation logging,
+# iam:PassRole, Provisioned Throughput, Marketplace subscribe) to the agent.
+LEGACY_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonBedrockFullAccess"
+INFERENCE_POLICY_NAME = "aws-bench-bedrock-inference"
+INFERENCE_POLICY_DOCUMENT: dict = {
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "UseBedrockApiKey",
+            "Effect": "Allow",
+            "Action": ["bedrock:CallWithBearerToken", "bedrock-mantle:CallWithBearerToken"],
+            "Resource": "*",
+        },
+        {
+            # Converse / ConverseStream are authorized as InvokeModel /
+            # InvokeModelWithResponseStream. Cross-Region inference profiles
+            # need the profile and the foundation model in every Region.
+            "Sid": "InvokeModels",
+            "Effect": "Allow",
+            "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+            "Resource": [
+                "arn:aws:bedrock:*::foundation-model/*",
+                "arn:aws:bedrock:*:*:inference-profile/*",
+                "arn:aws:bedrock:*:*:application-inference-profile/*",
+            ],
+        },
+        {
+            "Sid": "CountTokens",
+            "Effect": "Allow",
+            "Action": ["bedrock:CountTokens"],
+            "Resource": "arn:aws:bedrock:*::foundation-model/*",
+        },
+        {
+            "Sid": "ReadModelMetadata",
+            "Effect": "Allow",
+            "Action": [
+                "bedrock:GetFoundationModel",
+                "bedrock:ListFoundationModels",
+                "bedrock:GetInferenceProfile",
+                "bedrock:ListInferenceProfiles",
+            ],
+            "Resource": "*",
+        },
+        {
+            # OpenAI-compatible endpoint used by the Codex agent. Exact actions
+            # only: a Get*/List* wildcard would also grant GetInference/GetFile
+            # (stored responses and files of other callers in the project).
+            "Sid": "MantleInference",
+            "Effect": "Allow",
+            "Action": [
+                "bedrock-mantle:CreateInference",
+                "bedrock-mantle:CountTokens",
+                "bedrock-mantle:GetModel",
+                "bedrock-mantle:ListModels",
+            ],
+            "Resource": "arn:aws:bedrock-mantle:*:*:project/*",
+        },
+    ],
+}
 SSM_REGION = "us-east-1"
 SSM_PARAMETER = "/bedrock-aws-bench/bedrock-api-key"
 
@@ -44,19 +109,93 @@ class TokenVerification(Enum):
     INDETERMINATE = "indeterminate"  # 429/5xx/network/timeout — validity unknown.
 
 
+_ACCESS_DENIED_CODES = frozenset({"AccessDenied", "AccessDeniedException"})
+
+
 class BedrockCredentialError(Exception):
     """Raised when credential generation or retrieval fails."""
 
 
 def _ensure_iam_user(iam_client, user_name: str) -> None:
-    """Ensure the IAM user exists and has the Bedrock policy attached."""
+    """Ensure the IAM user exists and holds only the inference policy.
+
+    The inline inference policy is written before the legacy managed policy is
+    detached, which keeps the gap in which a key in use has no invoke
+    permission as small as IAM eventual consistency allows. The key is not
+    rotated; the same key loses the broad permissions.
+    """
     try:
         iam_client.create_user(UserName=user_name)
         logger.info(f"Created IAM user: {user_name}")
     except ClientError as e:
         if e.response["Error"]["Code"] != "EntityAlreadyExists":
             raise
-    iam_client.attach_user_policy(UserName=user_name, PolicyArn=POLICY_ARN)
+    try:
+        iam_client.put_user_policy(
+            UserName=user_name,
+            PolicyName=INFERENCE_POLICY_NAME,
+            PolicyDocument=json.dumps(INFERENCE_POLICY_DOCUMENT),
+        )
+    except ClientError as e:
+        if e.response["Error"]["Code"] in _ACCESS_DENIED_CODES:
+            raise BedrockCredentialError(
+                f"Could not set the inference policy on IAM user {user_name}: access denied. "
+                f"Grant iam:PutUserPolicy on this user to the credentials that run env creds."
+            ) from e
+        raise
+    try:
+        iam_client.detach_user_policy(UserName=user_name, PolicyArn=LEGACY_POLICY_ARN)
+        logger.warning(
+            f"Detached {LEGACY_POLICY_ARN} from IAM user {user_name}; "
+            "the Bedrock API key is now limited to inference."
+        )
+    except ClientError as e:
+        code = e.response["Error"]["Code"]
+        if code == "NoSuchEntity":
+            pass
+        elif code in _ACCESS_DENIED_CODES:
+            raise BedrockCredentialError(
+                f"Could not detach {LEGACY_POLICY_ARN} from IAM user {user_name}: access denied. "
+                f"Grant iam:DetachUserPolicy on this user to the credentials that run env creds, "
+                f"or detach {LEGACY_POLICY_ARN} yourself. "
+                "Until then the key keeps full Bedrock access."
+            ) from e
+        else:
+            raise
+    _warn_on_extra_policies(iam_client, user_name)
+
+
+def _warn_on_extra_policies(iam_client, user_name: str) -> None:
+    """Warn about policies on the user other than the inference policy.
+
+    They are left in place (the operator may have added them on purpose), but
+    every one of them is also granted to the agent that receives the key.
+    """
+    extra: list[str] = []
+    try:
+        paginator = iam_client.get_paginator("list_attached_user_policies")
+        for page in paginator.paginate(UserName=user_name):
+            extra.extend(p["PolicyArn"] for p in page.get("AttachedPolicies", []))
+        paginator = iam_client.get_paginator("list_user_policies")
+        for page in paginator.paginate(UserName=user_name):
+            extra.extend(n for n in page.get("PolicyNames", []) if n != INFERENCE_POLICY_NAME)
+        paginator = iam_client.get_paginator("list_groups_for_user")
+        for page in paginator.paginate(UserName=user_name):
+            extra.extend(f"group:{g['GroupName']}" for g in page.get("Groups", []))
+    except ClientError as e:
+        # This check only warns, so a denied list call must not stop env creds.
+        logger.warning(
+            f"Could not check IAM user {user_name} for other policies or groups "
+            f"({e.response['Error']['Code']}). Grant iam:ListAttachedUserPolicies, "
+            "iam:ListUserPolicies and iam:ListGroupsForUser to enable the check."
+        )
+        return
+    if extra:
+        logger.warning(
+            f"IAM user {user_name} has policies or groups besides {INFERENCE_POLICY_NAME}: "
+            f"{', '.join(sorted(extra))}. The Bedrock API key, and so the agent under "
+            "test, holds these permissions too. Remove them unless they are needed."
+        )
 
 
 def _get_existing_credentials(iam_client, user_name: str) -> list[dict]:

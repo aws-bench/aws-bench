@@ -1,5 +1,7 @@
 """Tests for aws_bench.utils.bedrock_credentials."""
 
+import json
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
@@ -10,7 +12,8 @@ from moto import mock_aws
 
 from aws_bench.utils.bedrock_credentials import (
     IAM_USER_NAME,
-    POLICY_ARN,
+    INFERENCE_POLICY_DOCUMENT,
+    INFERENCE_POLICY_NAME,
     SSM_PARAMETER,
     BedrockCredentialError,
     TokenVerification,
@@ -28,32 +31,29 @@ from aws_bench.utils.bedrock_credentials import (
 # ===========================================================================
 
 
+def _no_such_entity(op: str) -> ClientError:
+    return ClientError({"Error": {"Code": "NoSuchEntity", "Message": "not attached"}}, op)
+
+
 def test_ensure_iam_user_creates_user():
-    """Test _ensure_iam_user creates user and attaches policy."""
+    """A new user gets the inline inference policy, never AmazonBedrockFullAccess."""
     iam = MagicMock()
     iam.create_user.return_value = {}
+    iam.detach_user_policy.side_effect = _no_such_entity("DetachUserPolicy")
 
     _ensure_iam_user(iam, IAM_USER_NAME)
 
     iam.create_user.assert_called_once_with(UserName=IAM_USER_NAME)
-    iam.attach_user_policy.assert_called_once_with(UserName=IAM_USER_NAME, PolicyArn=POLICY_ARN)
-
-
-def test_ensure_iam_user_already_exists():
-    """Test _ensure_iam_user is idempotent when user already exists."""
-    iam = MagicMock()
-    iam.create_user.side_effect = ClientError(
-        {"Error": {"Code": "EntityAlreadyExists", "Message": "exists"}},
-        "CreateUser",
-    )
-
-    _ensure_iam_user(iam, IAM_USER_NAME)
-
-    iam.attach_user_policy.assert_called_once()
+    iam.attach_user_policy.assert_not_called()
+    iam.put_user_policy.assert_called_once()
+    kwargs = iam.put_user_policy.call_args.kwargs
+    assert kwargs["UserName"] == IAM_USER_NAME
+    assert kwargs["PolicyName"] == INFERENCE_POLICY_NAME
+    assert json.loads(kwargs["PolicyDocument"]) == INFERENCE_POLICY_DOCUMENT
 
 
 def test_ensure_iam_user_raises_on_unexpected_error():
-    """Test _ensure_iam_user raises on non-EntityAlreadyExists errors."""
+    """A CreateUser error other than EntityAlreadyExists is raised."""
     iam = MagicMock()
     iam.create_user.side_effect = ClientError(
         {"Error": {"Code": "ServiceFailure", "Message": "broken"}},
@@ -62,6 +62,184 @@ def test_ensure_iam_user_raises_on_unexpected_error():
 
     with pytest.raises(ClientError):
         _ensure_iam_user(iam, IAM_USER_NAME)
+
+    iam.put_user_policy.assert_not_called()
+
+
+def test_ensure_iam_user_puts_inline_policy_before_detaching_legacy():
+    """The key must never be left with no invoke permission during migration."""
+    iam = MagicMock()
+    iam.create_user.return_value = {}
+
+    _ensure_iam_user(iam, IAM_USER_NAME)
+
+    names = [c[0] for c in iam.mock_calls]
+    assert names.index("put_user_policy") < names.index("detach_user_policy")
+    iam.detach_user_policy.assert_called_once_with(
+        UserName=IAM_USER_NAME, PolicyArn="arn:aws:iam::aws:policy/AmazonBedrockFullAccess"
+    )
+
+
+def test_ensure_iam_user_reraises_unexpected_detach_error():
+    """An unexpected detach error is raised as it is, not ignored."""
+    iam = MagicMock()
+    iam.create_user.return_value = {}
+    iam.detach_user_policy.side_effect = ClientError(
+        {"Error": {"Code": "ServiceFailure", "Message": "broken"}}, "DetachUserPolicy"
+    )
+
+    with pytest.raises(ClientError):
+        _ensure_iam_user(iam, IAM_USER_NAME)
+
+
+def test_ensure_iam_user_denied_put_names_the_missing_action():
+    """A denied PutUserPolicy fails with a message that names the action to grant."""
+    iam = MagicMock()
+    iam.create_user.return_value = {}
+    iam.put_user_policy.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "denied"}}, "PutUserPolicy"
+    )
+
+    with pytest.raises(BedrockCredentialError, match="iam:PutUserPolicy"):
+        _ensure_iam_user(iam, IAM_USER_NAME)
+
+    iam.detach_user_policy.assert_not_called()
+
+
+def test_ensure_iam_user_denied_detach_names_the_missing_action():
+    """A denied detach fails, and the message says what to grant or do by hand."""
+    iam = MagicMock()
+    iam.create_user.return_value = {}
+    iam.detach_user_policy.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "denied"}}, "DetachUserPolicy"
+    )
+
+    with pytest.raises(BedrockCredentialError) as excinfo:
+        _ensure_iam_user(iam, IAM_USER_NAME)
+
+    assert "iam:DetachUserPolicy" in str(excinfo.value)
+    assert "AmazonBedrockFullAccess" in str(excinfo.value)
+
+
+def test_ensure_iam_user_warns_about_other_policies(caplog):
+    """Other policies on the user are named in a warning (they reach the agent)."""
+    iam = MagicMock()
+    iam.create_user.return_value = {}
+    iam.detach_user_policy.side_effect = _no_such_entity("DetachUserPolicy")
+
+    def paginator(name):
+        pages = {
+            "list_attached_user_policies": [
+                {"AttachedPolicies": [{"PolicyArn": "arn:aws:iam::aws:policy/AdministratorAccess"}]}
+            ],
+            "list_user_policies": [{"PolicyNames": [INFERENCE_POLICY_NAME, "operator-extra"]}],
+            "list_groups_for_user": [{"Groups": [{"GroupName": "admins"}]}],
+        }[name]
+        pg = MagicMock()
+        pg.paginate.return_value = pages
+        return pg
+
+    iam.get_paginator.side_effect = paginator
+
+    with caplog.at_level(logging.WARNING):
+        _ensure_iam_user(iam, IAM_USER_NAME)
+
+    listed = caplog.text.split(f"besides {INFERENCE_POLICY_NAME}: ", 1)[1].split(". ", 1)[0]
+    assert "group:admins" in listed
+    assert "arn:aws:iam::aws:policy/AdministratorAccess" in listed
+    assert "operator-extra" in listed
+    assert INFERENCE_POLICY_NAME not in listed
+
+
+def test_ensure_iam_user_continues_when_policy_listing_is_denied(caplog):
+    """A denied list call in the warning step logs a warning and does not fail."""
+    iam = MagicMock()
+    iam.create_user.return_value = {}
+    iam.detach_user_policy.side_effect = _no_such_entity("DetachUserPolicy")
+    iam.get_paginator.return_value.paginate.side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied", "Message": "denied"}}, "ListAttachedUserPolicies"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _ensure_iam_user(iam, IAM_USER_NAME)
+
+    iam.put_user_policy.assert_called_once()
+    assert "Could not check IAM user" in caplog.text
+    assert "AccessDenied" in caplog.text
+
+
+@mock_aws
+def test_ensure_iam_user_migrates_legacy_user_in_moto():
+    """End to end: a legacy user ends with no managed policy and only the inline one."""
+    iam = boto3.client("iam", region_name="us-east-1")
+    # moto does not ship AmazonBedrockFullAccess; stand in a policy with the same role.
+    legacy_arn = iam.create_policy(
+        PolicyName="AmazonBedrockFullAccess",
+        PolicyDocument=json.dumps(
+            {
+                "Version": "2012-10-17",
+                "Statement": [{"Effect": "Allow", "Action": "bedrock:*", "Resource": "*"}],
+            }
+        ),
+    )["Policy"]["Arn"]
+    iam.create_user(UserName=IAM_USER_NAME)
+    iam.attach_user_policy(UserName=IAM_USER_NAME, PolicyArn=legacy_arn)
+
+    with patch("aws_bench.utils.bedrock_credentials.LEGACY_POLICY_ARN", legacy_arn):
+        _ensure_iam_user(iam, IAM_USER_NAME)
+
+    assert iam.list_attached_user_policies(UserName=IAM_USER_NAME)["AttachedPolicies"] == []
+    assert iam.list_user_policies(UserName=IAM_USER_NAME)["PolicyNames"] == [INFERENCE_POLICY_NAME]
+    stored = iam.get_user_policy(UserName=IAM_USER_NAME, PolicyName=INFERENCE_POLICY_NAME)
+    assert stored["PolicyDocument"] == INFERENCE_POLICY_DOCUMENT
+    # Idempotent: a second run (legacy policy already gone) does not fail.
+    with patch("aws_bench.utils.bedrock_credentials.LEGACY_POLICY_ARN", legacy_arn):
+        _ensure_iam_user(iam, IAM_USER_NAME)
+    assert iam.list_user_policies(UserName=IAM_USER_NAME)["PolicyNames"] == [INFERENCE_POLICY_NAME]
+
+
+def test_inference_policy_is_exactly_the_reviewed_grant():
+    """Any widening of an action or a resource must fail this test.
+
+    Pairs are (action, resource). The reviewed grant is inference, token
+    counting and read-only model metadata only.
+    """
+    fm = "arn:aws:bedrock:*::foundation-model/*"
+    expected = {
+        ("bedrock:CallWithBearerToken", "*"),
+        ("bedrock-mantle:CallWithBearerToken", "*"),
+        *(
+            (a, r)
+            for a in ("bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream")
+            for r in (
+                fm,
+                "arn:aws:bedrock:*:*:inference-profile/*",
+                "arn:aws:bedrock:*:*:application-inference-profile/*",
+            )
+        ),
+        ("bedrock:CountTokens", fm),
+        ("bedrock:GetFoundationModel", "*"),
+        ("bedrock:ListFoundationModels", "*"),
+        ("bedrock:GetInferenceProfile", "*"),
+        ("bedrock:ListInferenceProfiles", "*"),
+        *(
+            (a, "arn:aws:bedrock-mantle:*:*:project/*")
+            for a in (
+                "bedrock-mantle:CreateInference",
+                "bedrock-mantle:CountTokens",
+                "bedrock-mantle:GetModel",
+                "bedrock-mantle:ListModels",
+            )
+        ),
+    }
+    actual = set()
+    for stmt in INFERENCE_POLICY_DOCUMENT["Statement"]:
+        assert stmt["Effect"] == "Allow"
+        assert set(stmt) <= {"Sid", "Effect", "Action", "Resource"}, stmt
+        acts = [stmt["Action"]] if isinstance(stmt["Action"], str) else stmt["Action"]
+        ress = [stmt["Resource"]] if isinstance(stmt["Resource"], str) else stmt["Resource"]
+        actual.update((a, r) for a in acts for r in ress)
+    assert actual == expected
 
 
 # ===========================================================================
@@ -278,6 +456,8 @@ def test_generate_bearer_token_reuses_cached(mock_get_creds, mock_ensure):
         token = generate_bearer_token(no_verify=True)
 
     assert token == "cached-token"
+    # The policy update must run even when the cached key is reused.
+    mock_ensure.assert_called_once()
 
 
 @mock_aws

@@ -581,7 +581,9 @@ file.
 
   `env creds` mints the token in the account of the credentials you run it with.
   It creates there:
-  - an IAM user `bedrock-api-user` with `AmazonBedrockFullAccess`
+  - an IAM user `bedrock-api-user` with the inline inference-only policy
+    `aws-bench-bedrock-inference` (earlier versions attached
+    `AmazonBedrockFullAccess`; `env creds` now detaches it)
   - a 30-day service-specific credential (an IAM user holds at most two)
   - a cached copy in SSM Parameter Store, `/bedrock-aws-bench/bedrock-api-key`
 
