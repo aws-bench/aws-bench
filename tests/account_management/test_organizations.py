@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -459,6 +460,101 @@ def test_ensure_scp_retries_on_policy_type_not_enabled(org_client):
     client.ensure_org_role_protection_scp("ou-test")
 
     assert mock_boto.attach_policy.call_count == 3
+
+
+# The actions that delete a framework role or change its permissions, trust or permissions
+# boundary. An exact match, so removing an action from the deny fails the test.
+_EXPECTED_ROLE_WRITE_ACTIONS = {
+    "iam:DeleteRole",
+    "iam:UpdateRole",
+    "iam:DeleteRolePolicy",
+    "iam:PutRolePolicy",
+    "iam:AttachRolePolicy",
+    "iam:DetachRolePolicy",
+    "iam:UpdateAssumeRolePolicy",
+    "iam:PutRolePermissionsBoundary",
+    "iam:DeleteRolePermissionsBoundary",
+}
+
+
+def _protect_statement() -> dict:
+    doc = json.loads(
+        OrganizationsClient._build_role_protection_policy("OrganizationAccountAccessRole")
+    )
+    (stmt,) = [s for s in doc["Statement"] if s["Sid"] == "ProtectFrameworkRoles"]
+    return stmt
+
+
+def test_role_protection_scp_denies_every_role_write_action():
+    """The deny lists exactly the expected actions, including both boundary actions."""
+    stmt = _protect_statement()
+
+    assert stmt["Effect"] == "Deny"
+    assert set(stmt["Action"]) == _EXPECTED_ROLE_WRITE_ACTIONS
+
+
+def test_role_protection_scp_keeps_resources_and_org_access_exemption():
+    """Both framework roles stay protected and only the org-access role is exempt."""
+    stmt = _protect_statement()
+
+    assert stmt["Resource"] == [
+        "arn:aws:iam::*:role/OrganizationAccountAccessRole",
+        "arn:aws:iam::*:role/cfn-service-execution",
+    ]
+    assert stmt["Condition"] == {
+        "ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"}
+    }
+
+
+def test_ensure_scp_updates_policy_missing_boundary_actions(org_client):
+    """An SCP created before the boundary actions were added is updated in place on init."""
+    client, mock_boto = org_client
+    mock_boto.get_paginator.return_value.paginate.return_value = [
+        {"Policies": [{"Name": "awsbench-protect-org-access-role", "Id": "p-exist"}]}
+    ]
+    old_doc = json.loads(
+        OrganizationsClient._build_role_protection_policy("OrganizationAccountAccessRole")
+    )
+    old_doc["Statement"][0]["Action"] = [
+        "iam:DeleteRole",
+        "iam:UpdateRole",
+        "iam:DeleteRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+    ]
+    mock_boto.describe_policy.return_value = {"Policy": {"Content": json.dumps(old_doc)}}
+    mock_boto.list_targets_for_policy.return_value = {
+        "Targets": [{"TargetId": "ou-test", "Type": "ORGANIZATIONAL_UNIT"}]
+    }
+    mock_boto.enable_policy_type.side_effect = ClientError(
+        {"Error": {"Code": "PolicyTypeAlreadyEnabledException", "Message": ""}}, "EnablePolicyType"
+    )
+    mock_boto.describe_organization.return_value = {
+        "Organization": {
+            "Id": "o-abc",
+            "MasterAccountId": "111111111111",
+            "MasterAccountEmail": "mgmt@example.com",
+        }
+    }
+    mock_boto.list_roots.return_value = {
+        "Roots": [
+            {
+                "Id": "r-root1",
+                "PolicyTypes": [{"Type": "SERVICE_CONTROL_POLICY", "Status": "ENABLED"}],
+            }
+        ]
+    }
+
+    client.ensure_org_role_protection_scp("ou-test")
+
+    mock_boto.update_policy.assert_called_once()
+    kwargs = mock_boto.update_policy.call_args.kwargs
+    assert kwargs["PolicyId"] == "p-exist"
+    assert json.loads(kwargs["Content"]) == json.loads(
+        OrganizationsClient._build_role_protection_policy("OrganizationAccountAccessRole")
+    )
 
 
 # ── Region Restriction SCP Tests ──

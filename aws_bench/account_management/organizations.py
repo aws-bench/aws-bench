@@ -38,6 +38,20 @@ from aws_bench.utils.credentials_provider import CredentialProvider
 
 logger = get_logger(__name__)
 
+# IAM write actions denied on framework-managed roles to every principal except the org-access
+# role: the actions that delete a role or change its permissions, trust or permissions boundary.
+PROTECTED_ROLE_WRITE_ACTIONS: tuple[str, ...] = (
+    "iam:DeleteRole",
+    "iam:UpdateRole",
+    "iam:DeleteRolePolicy",
+    "iam:PutRolePolicy",
+    "iam:AttachRolePolicy",
+    "iam:DetachRolePolicy",
+    "iam:UpdateAssumeRolePolicy",
+    "iam:PutRolePermissionsBoundary",
+    "iam:DeleteRolePermissionsBoundary",
+)
+
 
 def _is_policy_type_not_enabled_error(exc: BaseException) -> bool:
     """Return True if the exception is a PolicyTypeNotEnabledException."""
@@ -404,15 +418,7 @@ class OrganizationsClient:
                 {
                     "Sid": "ProtectFrameworkRoles",
                     "Effect": "Deny",
-                    "Action": [
-                        "iam:DeleteRole",
-                        "iam:UpdateRole",
-                        "iam:DeleteRolePolicy",
-                        "iam:PutRolePolicy",
-                        "iam:AttachRolePolicy",
-                        "iam:DetachRolePolicy",
-                        "iam:UpdateAssumeRolePolicy",
-                    ],
+                    "Action": list(PROTECTED_ROLE_WRITE_ACTIONS),
                     "Resource": [
                         f"arn:aws:iam::*:role/{role_name}",
                         f"arn:aws:iam::*:role/{CFN_OPS_ROLE_NAME}",
