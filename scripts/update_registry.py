@@ -58,7 +58,8 @@ yet in the registry are appended as new entries.
 Existing-entry handling
 -----------------------
 Each refreshed/rebuilt entry is diffed against its previous form (excluding the
-version field):
+version and description fields; a description-only change is written without
+a bump, because it does not change what a run executes):
 
   * Identical content → previous version is preserved.
   * Different content → patch component of the previous version is bumped
@@ -74,8 +75,9 @@ Unified dataset
 ``--add-unified`` appends a synthetic ``all`` dataset whose scenarios and tasks
 are the union of every real scenario's (each entry's per-path commit pins are
 preserved verbatim). This lets a single ``aws-bench run -d all`` cover the
-whole suite in one run. By default nothing is excluded -- the unified entry
-spans every discovered scenario (``--unified-exclude`` can restrict the set).
+whole suite in one run. By default it spans every discovered scenario except
+``env-lifecycle-smoke``, which checks the environment lifecycle and is not a
+benchmark scenario (``--unified-exclude`` replaces that default set).
 The unified entry participates in the same content-diff/auto-bump
 logic as real entries.
 """
@@ -161,10 +163,12 @@ def discover_instruction_paths(datasets_path: Path) -> list[str]:
 
 # Synthetic dataset that co-lists every real scenario's scenario + tasks so a
 # single run can target them all via -d <UNIFIED_DATASET_NAME>. Regenerated
-# fresh on every run. By default nothing is excluded -- the unified dataset
-# spans every discovered scenario; restrict the set with --unified-exclude.
+# fresh on every run. It spans every discovered scenario except the ones in
+# DEFAULT_UNIFIED_EXCLUDE; --unified-exclude replaces that set.
 UNIFIED_DATASET_NAME = "all"
-DEFAULT_UNIFIED_EXCLUDE = ()
+# env-lifecycle-smoke checks env init/setup/reset/cleanup; it is not a benchmark
+# scenario, so it stays out of `-d all`.
+DEFAULT_UNIFIED_EXCLUDE = ("env-lifecycle-smoke",)
 
 
 def build_metrics(git_url: str, metric_commit: str) -> list[dict]:
@@ -312,9 +316,15 @@ def build_scenario_entry(
     }
 
 
+# Fields that do not change what a run executes, so they never trigger a bump.
+_UNVERSIONED_KEYS = ("version", "description")
+
+
 def _content_fingerprint(entry: dict) -> str:
-    """Stable JSON of an entry excluding the version field, for change detection."""
-    return json.dumps({k: v for k, v in entry.items() if k != "version"}, sort_keys=True)
+    """Stable JSON of an entry minus ``_UNVERSIONED_KEYS``, for change detection."""
+    return json.dumps(
+        {k: v for k, v in entry.items() if k not in _UNVERSIONED_KEYS}, sort_keys=True
+    )
 
 
 def bump_patch(version: str) -> str:
@@ -383,7 +393,7 @@ def resolve_version(
 
     * No previous entry → keep the entry's own version (a fresh build seeds
       ``DEFAULT_VERSION``).
-    * Content identical (ignoring the version field) → keep previous version.
+    * Content identical (ignoring version and description) → keep previous version.
     * Content changed → patch-bump previous version, unless ``no_auto_bump``.
       Bumps are appended to ``bumped`` for logging.
     """
@@ -472,7 +482,7 @@ def main():
         help=(
             f"Append a synthetic '{UNIFIED_DATASET_NAME}' dataset that unifies all "
             "scenarios and their tasks into one descriptor "
-            "(spans every discovered scenario by default; see --unified-exclude)."
+            "(spans every discovered scenario except the --unified-exclude set)."
         ),
     )
     parser.add_argument(
@@ -486,7 +496,8 @@ def main():
         default=list(DEFAULT_UNIFIED_EXCLUDE),
         help=(
             "Scenario names to exclude from the unified dataset "
-            "(default: none -- include every discovered scenario)."
+            f"(default: {', '.join(DEFAULT_UNIFIED_EXCLUDE)}). Passing this flag "
+            "replaces the default; pass it with no names to exclude nothing."
         ),
     )
     parser.add_argument(

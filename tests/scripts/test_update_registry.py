@@ -319,6 +319,29 @@ def test_unified_sources_only_directory_backed_scenarios(ur, datasets, tmp_path)
     assert all_ds["extra_instruction_paths"] == result["alpha"]["extra_instruction_paths"]
 
 
+def test_unified_excludes_smoke_scenario_by_default(ur, datasets, tmp_path):
+    (smoke,) = ur.DEFAULT_UNIFIED_EXCLUDE
+    _add_scenario(datasets, smoke, ["smoke-task"], description="Smoke scenario")
+    _commit(datasets, "add smoke")
+    none = tmp_path / "none.json"
+
+    result = _by_name(_run(ur, datasets, none, tmp_path / "out.json", "--add-unified"))
+
+    # The standalone dataset stays; only the unified entry leaves it out.
+    assert [s["name"] for s in result[smoke]["scenarios"]] == [smoke]
+    all_ds = result["all"]
+    assert [s["name"] for s in all_ds["scenarios"]] == ["alpha"]
+    assert sorted(t["name"] for t in all_ds["tasks"]) == ["t1", "t2"]
+    assert smoke in all_ds["description"]  # noted as excluded
+
+    # An explicit (here empty) --unified-exclude replaces the default.
+    everything = _by_name(
+        _run(ur, datasets, none, tmp_path / "out2.json", "--add-unified", "--unified-exclude")
+    )["all"]
+    assert sorted(s["name"] for s in everything["scenarios"]) == ["alpha", smoke]
+    assert "smoke-task" in {t["name"] for t in everything["tasks"]}
+
+
 # --------------------------------------------------------------------------- #
 # pinning / safety
 # --------------------------------------------------------------------------- #
@@ -395,9 +418,9 @@ def test_bump_patch_rejects_non_semver(ur):
         ur.bump_patch("1.2")
 
 
-def test_content_fingerprint_ignores_version(ur):
-    a = {"name": "x", "version": "1.0.0", "tasks": []}
-    b = {"name": "x", "version": "9.9.9", "tasks": []}
+def test_content_fingerprint_ignores_version_and_description(ur):
+    a = {"name": "x", "version": "1.0.0", "description": "old", "tasks": []}
+    b = {"name": "x", "version": "9.9.9", "description": "new", "tasks": []}
     assert ur._content_fingerprint(a) == ur._content_fingerprint(b)
 
 
@@ -415,6 +438,16 @@ def test_resolve_version_identical_preserves(ur):
     bumped: list = []
     ur.resolve_version(entry, prev, no_auto_bump=False, bumped=bumped)
     assert entry["version"] == "2.5.0"
+    assert bumped == []
+
+
+def test_resolve_version_description_only_change_preserves(ur):
+    prev = {"name": "x", "version": "2.5.0", "description": "old", "tasks": []}
+    entry = {"name": "x", "version": ur.DEFAULT_VERSION, "description": "new", "tasks": []}
+    bumped: list = []
+    ur.resolve_version(entry, prev, no_auto_bump=False, bumped=bumped)
+    assert entry["version"] == "2.5.0"
+    assert entry["description"] == "new"  # the new text is still written
     assert bumped == []
 
 
