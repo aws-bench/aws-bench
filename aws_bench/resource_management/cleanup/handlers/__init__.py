@@ -12,6 +12,7 @@ from aws_bench.resource_management.cleanup.handlers import (
     batch,  # noqa: F401
     bedrock,  # noqa: F401
     codebuild,  # noqa: F401
+    cognito,  # noqa: F401
     cross_service,  # noqa: F401
     databases,  # noqa: F401
     directory_service,  # noqa: F401
