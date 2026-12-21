@@ -123,3 +123,97 @@ None open.
   account suspension? Probably only in a disposable organisation.
 - Expected wall-clock time and cost per run, and an acceptable budget per PR.
 - Should a nightly run on `main` replace per-PR runs once stable?
+
+## Command coverage
+
+A command counts as **covered** when its entry in `tests/integration/command_coverage.py`
+names a test in `tests/integration` that, by the author's claim, drives the command with
+a live happy path and fails if the command fails. The check does not prove that claim:
+it verifies that each named test exists, is not skipped in a form it detects, and is
+marked `integration` in the source (see below). Whether a test exercises the
+command is judged at review time.
+
+Detected forms (read from the source with `ast`; nothing is imported or collected):
+`@pytest.mark.skip`, `@mark.skip` (`from pytest import mark`) and `skipif` with the
+literal condition `True`, applied as a decorator of the test or by a direct module-level
+assignment `pytestmark = ...` of one mark or of a list or tuple literal. Only the owner
+chain `pytest.mark` or the bare name `mark` counts, so `foo.mark.skip` is not a mark. The
+`integration` marker is detected in the same two places as `pytest.mark.integration` or
+`mark.integration`.
+
+The marker rule enforces a source-level convention (a module-level
+`pytestmark = pytest.mark.integration` or a per-function marker), not selection:
+`tests/integration/conftest.py` also tags everything under `tests/integration` at
+collection. The rule intentionally rejects a module that relies only on that conftest tag.
+
+Not detected: `skipif` with any other condition, `xfail`, a runtime `pytest.skip()`, a
+zero-case or all-skipped parametrization, class-based tests and tests defined inside
+another function (neither is discovered, so an entry cannot name them), `pytestmark` set
+by an annotated (`pytestmark: list = ...`) or augmented (`+=`) assignment, bound to a
+name or built in a branch, marks held in variables or aliases (for the skip marks and for
+`integration`), async tests without an async-runner mark (accepted as live tests), tests
+in subdirectories of `tests/integration`, and a group that is also invokable on its own
+(for example with `invoke_without_command=True`; the walker never treats a group as a
+command, so it would need no entry and would not be counted). This list is not claimed
+to be complete: other ways to disable a test or module that are not listed above are also
+not detected. Each spelling above is pinned by a test in `tests/test_command_coverage.py`
+(except the invokable group, which is a documented limit of the walker).
+
+Discovery is limited to `tests/integration/test_*.py` (one directory). A key is
+`<file name>::<function>`; a function defined twice in a file resolves to its last
+definition.
+
+The figure is `covered / visible commands found in the CLI`. It counts commands, not
+options, error paths or behaviours: one covered command can still have untested options.
+Hidden commands, and commands below a hidden group, are not counted (none exist today).
+`run` and `job start` are the same function registered under two names and are counted
+separately. `env init` and `env setup` are covered only indirectly: through the deployments
+of the quickstart and `env show` tests (shared `deployed_env` fixture) and through the
+`env cleanup` test's own deployment (it does not use `deployed_env`). For `env setup` the
+tests assert a zero exit from the deploying helper and a healthy `<scenario>-*` stack in every configured account afterwards; they
+do not show that this invocation created the stack. That is still counted as covered; a
+check that the accounts are empty before `env init` would close the gap (follow-up).
+
+The map lives in `tests/integration/command_coverage.py`. A unit test in the default
+suite (`tests/test_command_coverage.py`, part of `make check`) fails when a command has
+no entry, an entry names a command that no longer exists, a `covered` entry names a
+test that does not exist, is skipped (forms above) or is not marked `integration`, a
+`planned` entry names a row that is not in the prioritised table above, or this table is
+out of date. The check reads the CLI tree and the test files; it does not run any command
+or call AWS. The module is outside the coverage source of `make check`; its behaviour is
+pinned by `tests/test_command_coverage.py`.
+
+To update the table after adding a command or a test, edit the map and run
+`python -m tests.integration.command_coverage --write` (without `--write` it prints the
+block, markers included). When a command's test lands, also update the Status column of
+the prioritised table above: the two records are separate and nothing keeps them aligned.
+
+<!-- command-coverage:start -->
+Integration test coverage: `6 of 13 commands (46%)`
+
+| Command | Status | Test or BACKLOG row | Note |
+|---|---|---|---|
+| `env cleanup` | covered | `test_env_cleanup.py::test_env_cleanup_happy_path` |  |
+| `env creds` | planned | row 3 | skipped placeholder `test_env_creds_happy_path` |
+| `env init` | covered | `test_acceptance.py::test_quickstart_oracle_earns_full_reward`, `test_acceptance.py::test_env_show_happy_path`, `test_env_cleanup.py::test_env_cleanup_happy_path` | via the quickstart and `env show` deployment (shared `deployed_env`) and the `env cleanup` test's own deployment: the helper that runs it errors the tests unless it exits 0, and the show and cleanup tests then require a healthy stack in every account |
+| `env list` | covered | `test_acceptance.py::test_env_list_happy_path` |  |
+| `env reset` | planned | row 5 |  |
+| `env setup` | covered | `test_acceptance.py::test_quickstart_oracle_earns_full_reward`, `test_acceptance.py::test_env_show_happy_path`, `test_env_cleanup.py::test_env_cleanup_happy_path` | via the quickstart and `env show` deployment (shared `deployed_env`) and the `env cleanup` test's own deployment: asserts a zero exit from the helper that runs it and a healthy `<scenario>-*` stack in every account afterwards; does not show that this invocation created the stack (a pre-init empty-account check would) |
+| `env show` | covered | `test_acceptance.py::test_env_show_happy_path` |  |
+| `env snapshot` | planned | row 6 |  |
+| `env terminate` | planned | row 8 | skipped placeholder `test_env_terminate_happy_path`; closes real accounts |
+| `env verify` | planned | row 5 | `run` verifies the environment itself; no test invokes this command |
+| `job start` | planned | row 9 | same function as `run`, registered twice; no test invokes this path |
+| `run` | covered | `test_acceptance.py::test_quickstart_oracle_earns_full_reward` | oracle agent only |
+| `view` | planned | row 9 |  |
+<!-- command-coverage:end -->
+
+Follow-ups:
+
+- Make the command-to-test link checkable (per-test markers naming the commands a test
+  covers), so the check can compare them with the map.
+- Skip forms beyond those listed above (for example by checking collected cases).
+- Assert that the accounts hold no stacks before `env init`, so `env setup` coverage shows
+  that the invocation created the stack.
+- Option-level coverage (flags such as `--no-verify-env` or the provisioning mode of
+  `env init`), error paths, and covering `job start` as its own path.
