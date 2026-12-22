@@ -37,6 +37,12 @@ def test_substitute_missing_allowed():
     assert result == "1 {{b}}"
 
 
+@pytest.mark.parametrize("tag_map", [{}, {"PRIMARY": {"a": "1"}, "SECONDARY": {"a": "2"}}])
+def test_escaped_placeholder_is_literal_and_never_resolved(tag_map):
+    r"""``\{{x}}`` renders as ``{{x}}`` without raising missing or ambiguous."""
+    assert substitute_placeholders(r"\{{a}} and \{{nope}}", tag_map) == "{{a}} and {{nope}}"
+
+
 def test_build_placeholder_env():
     """Braces are stripped from keys to build an env dict."""
     assert build_placeholder_env({"{{FOO}}": "bar"}) == {"FOO": "bar"}

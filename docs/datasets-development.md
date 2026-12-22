@@ -358,6 +358,8 @@ Key sections:
 
 The prompt the agent receives. Keep it clear and specific. You can use `{{placeholder}}` values that get resolved at runtime.
 
+To show a literal `{{...}}` to the agent, escape it as `\{{...}}`. This also applies to files passed with `--extra-instruction-path`, which are appended to the instruction before substitution. In `task.toml` env values, use a literal string (`'\{{x}}'`) or double the backslash (`"\\{{x}}"`), because `\{` is not a valid TOML escape.
+
 Introspection task example:
 
 ```markdown
