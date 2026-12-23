@@ -37,7 +37,7 @@ class PlaceholderAmbiguousError(PlaceholderError):
 
 
 _TAG_SEPARATOR = "::"
-_PLACEHOLDER_RE = re.compile(r"(\\?)\{\{([^}]+)\}\}")
+_PLACEHOLDER_RE = re.compile(r"(\\*)\{\{([^}]+)\}\}")
 
 
 def split_placeholder_key(key: str) -> tuple[str | None, str]:
@@ -92,11 +92,12 @@ def substitute_placeholders(
     ``PlaceholderMissingError``; a bare placeholder against a multi-account map raises
     ``PlaceholderAmbiguousError`` regardless of ``check_missing_placeholders``.
     An escaped ``\{{...}}`` is emitted as a literal ``{{...}}`` and never resolved.
+    Each ``\\`` before ``{{`` renders one backslash.
     """
     if tag_map is None:
         tag_map = {}
 
-    keys = [key for escaped, key in _PLACEHOLDER_RE.findall(template) if not escaped]
+    keys = [key for slashes, key in _PLACEHOLDER_RE.findall(template) if len(slashes) % 2 == 0]
 
     resolved: dict[str, str] = {}
     missing: list[str] = []
@@ -112,9 +113,10 @@ def substitute_placeholders(
         raise PlaceholderMissingError(f"No values provided for placeholders: {', '.join(missing)}")
 
     def replace(match):
-        if match.group(1):
-            return match.group(0)[1:]
-        return str(resolved.get(match.group(2), match.group(0)))
+        slashes, key = match.groups()
+        braces = match.group(0)[len(slashes) :]
+        value = braces if len(slashes) % 2 else str(resolved.get(key, braces))
+        return "\\" * (len(slashes) // 2) + value
 
     return _PLACEHOLDER_RE.sub(replace, template)
 
