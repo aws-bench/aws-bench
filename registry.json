@@ -938,7 +938,7 @@
   },
   {
     "name": "troubleshooting-multiservice",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "description": "30 stacks across 7 regions exercising EC2/ECS/ECR/Glue/Lambda/CFN/RDS/Redshift/SageMaker. Includes setup scripts that build & push Docker images to ECR, mutate KMS key policies, trigger expected Glue/SFN states, and intentionally drive one CFN stack into UPDATE_FAILED for a troubleshooting task; 21 aws-introspection tasks against troubleshooting-multiservice.",
     "tasks": [
       {
@@ -1072,7 +1072,7 @@
       {
         "name": "troubleshooting-multiservice",
         "git_url": "https://github.com/aws-bench/aws-bench-datasets.git",
-        "git_commit_id": "b1b22256aedd2651d40214764bd17ac13e315d9b",
+        "git_commit_id": "78570af4563f8228142d9915d155a6c97e2202a2",
         "path": "scenarios/troubleshooting-multiservice"
       }
     ],
@@ -1192,7 +1192,7 @@
   },
   {
     "name": "aws-bench-advanced",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "description": "Hard-tier launch dataset (phase 1): 47 introspection tasks across reference-architectures, api-and-observability, and troubleshooting-multiservice.",
     "tasks": [
       {
@@ -1494,7 +1494,7 @@
       {
         "name": "troubleshooting-multiservice",
         "git_url": "https://github.com/aws-bench/aws-bench-datasets.git",
-        "git_commit_id": "b1b22256aedd2651d40214764bd17ac13e315d9b",
+        "git_commit_id": "78570af4563f8228142d9915d155a6c97e2202a2",
         "path": "scenarios/troubleshooting-multiservice"
       }
     ],
@@ -2089,7 +2089,7 @@
   },
   {
     "name": "all",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "description": "Unified dataset spanning 8 scenario(s) (api-and-observability, compute-and-data, databases-and-storage, ec2-multiregion, reference-architectures, serverless-apps, streaming-and-iot, troubleshooting-multiservice): 8 scenarios, 134 tasks. Excludes: env-lifecycle-smoke.",
     "tasks": [
       {
@@ -2943,7 +2943,7 @@
       {
         "name": "troubleshooting-multiservice",
         "git_url": "https://github.com/aws-bench/aws-bench-datasets.git",
-        "git_commit_id": "b1b22256aedd2651d40214764bd17ac13e315d9b",
+        "git_commit_id": "78570af4563f8228142d9915d155a6c97e2202a2",
         "path": "scenarios/troubleshooting-multiservice"
       }
     ],

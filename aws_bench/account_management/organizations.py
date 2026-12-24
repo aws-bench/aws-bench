@@ -20,6 +20,7 @@ from tenacity import (
 )
 
 from aws_bench.account_management.constants import (
+    CDK_QUALIFIER,
     CFN_OPS_ROLE_NAME,
     ORG_ACCESS_ROLE,
     POLL_TIMEOUT_SEC,
@@ -38,8 +39,9 @@ from aws_bench.utils.credentials_provider import CredentialProvider
 
 logger = get_logger(__name__)
 
-# IAM write actions denied on framework-managed roles to every principal except the org-access
-# role: the actions that delete a role or change its permissions, trust or permissions boundary.
+# IAM actions denied on framework-managed roles to every principal except the org-access role:
+# the actions that delete a role, change its permissions, trust or permissions boundary, or hand
+# it to a service. Without the PassRole deny an agent could run its own stack as the CFN ops role.
 PROTECTED_ROLE_WRITE_ACTIONS: tuple[str, ...] = (
     "iam:DeleteRole",
     "iam:UpdateRole",
@@ -50,6 +52,31 @@ PROTECTED_ROLE_WRITE_ACTIONS: tuple[str, ...] = (
     "iam:UpdateAssumeRolePolicy",
     "iam:PutRolePermissionsBoundary",
     "iam:DeleteRolePermissionsBoundary",
+    "iam:PassRole",
+)
+
+# Further actions denied on the framework's CDK bootstrap (see CDK_QUALIFIER). CreateRole and
+# AssumeRole stop an agent from becoming one of the exempt bootstrap roles. The S3 and ECR
+# actions are the ones that change stored templates and assets; reads stay allowed because the
+# resource scanner needs them. SCP actions take a wildcard only at the end.
+PROTECTED_BOOTSTRAP_ACTIONS: tuple[str, ...] = (
+    "iam:CreateRole",
+    "sts:AssumeRole",
+    "s3:Put*",
+    "s3:Delete*",
+    "s3:Replicate*",
+    "ecr:Put*",
+    "ecr:Set*",
+    "ecr:Delete*",
+    "ecr:BatchDelete*",
+)
+
+# Bootstrap roles that publish assets and start deployments. The CloudFormation execution role
+# is left out on purpose: any principal that can update a deployed stack acts through it.
+_BOOTSTRAP_EXEMPT_ROLES: tuple[str, ...] = (
+    "deploy-role",
+    "file-publishing-role",
+    "image-publishing-role",
 )
 
 
@@ -411,7 +438,12 @@ class OrganizationsClient:
         management-account exemption does not survive the role hop), and the
         framework manages the CFN ops role through exactly those sessions.
         Agents never hold org-access credentials, so they stay blocked.
+
+        The second statement protects the framework's CDK bootstrap: its roles, its assets
+        bucket and its image repository. The CFN ops role is exempt because it deletes the
+        bootstrap stack at cleanup.
         """
+        bootstrap = f"cdk-{CDK_QUALIFIER}-"
         policy_doc = {
             "Version": "2012-10-17",
             "Statement": [
@@ -428,7 +460,29 @@ class OrganizationsClient:
                             "aws:PrincipalArn": f"arn:aws:iam::*:role/{role_name}",
                         }
                     },
-                }
+                },
+                {
+                    "Sid": "ProtectDeployToolkit",
+                    "Effect": "Deny",
+                    "Action": [*PROTECTED_ROLE_WRITE_ACTIONS, *PROTECTED_BOOTSTRAP_ACTIONS],
+                    "Resource": [
+                        f"arn:aws:iam::*:role/{bootstrap}*",
+                        f"arn:aws:s3:::{bootstrap}assets-*",
+                        f"arn:aws:ecr:*:*:repository/{bootstrap}container-assets-*",
+                    ],
+                    "Condition": {
+                        "ArnNotLike": {
+                            "aws:PrincipalArn": [
+                                f"arn:aws:iam::*:role/{role_name}",
+                                f"arn:aws:iam::*:role/{CFN_OPS_ROLE_NAME}",
+                                *(
+                                    f"arn:aws:iam::*:role/{bootstrap}{role}-*"
+                                    for role in _BOOTSTRAP_EXEMPT_ROLES
+                                ),
+                            ]
+                        }
+                    },
+                },
             ],
         }
         return json.dumps(policy_doc)

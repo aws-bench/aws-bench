@@ -9,6 +9,7 @@ from typing import Any
 import boto3
 import botocore.exceptions
 
+from aws_bench.account_management.constants import CDK_TOOLKIT_STACK_NAME
 from aws_bench.logging.logger import get_logger
 from aws_bench.resource_management.snapshot.models import StackMetadata
 from aws_bench.resource_management.verify.models import (
@@ -98,8 +99,8 @@ class StackInspector:
 
         mismatched: list[str] = []
         for stack_name, baseline_metadata in stack_metadata.items():
-            # Skip CDKToolkit - it's a bootstrap stack managed by CDK
-            if stack_name == "CDKToolkit":
+            # Skip the CDK bootstrap stacks (default and framework) - CDK manages them
+            if stack_name in ("CDKToolkit", CDK_TOOLKIT_STACK_NAME):
                 logger.debug(f"Skipping template verification for {stack_name} (bootstrap stack)")
                 continue
             try:
