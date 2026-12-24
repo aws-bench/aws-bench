@@ -280,6 +280,13 @@ def test_keeps_scenario_owned_ssm_param():
     [
         pytest.param("CDKToolkit", True, id="cdktoolkit-stack-prefix"),
         pytest.param("cdk-hnb659fds-assets-123-us-east-1", True, id="cdk-asset-prefix"),
+        pytest.param("CDKToolkit-platform", True, id="framework-toolkit-stack"),
+        pytest.param("cdk-platform-assets-123-us-east-1", True, id="framework-asset-prefix"),
+        pytest.param(
+            "arn:aws:ssm:us-east-1:123456789012:parameter/cdk-bootstrap/platform/version",
+            True,
+            id="framework-bootstrap-param",
+        ),
         pytest.param(
             "arn:aws:ssm:ap-northeast-1:123456789012:parameter/cdk-bootstrap/hnb659fds/version",
             True,

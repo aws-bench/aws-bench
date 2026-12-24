@@ -14,6 +14,13 @@ ORG_ACCESS_ROLE = "OrganizationAccountAccessRole"
 # SCP-protected. Bland name to avoid revealing the account's purpose to agents.
 CFN_OPS_ROLE_NAME = "cfn-service-execution"
 
+# Qualifier and stack name of the CDK bootstrap that scenario deploys use. It is a separate
+# bootstrap from CDK's default (hnb659fds) and is SCP-protected, so an agent with admin access
+# cannot change the templates and assets a redeploy reads. Bland names, for the same reason as
+# the role above. The qualifier is limited by CDK to 10 alphanumeric characters.
+CDK_QUALIFIER = "platform"
+CDK_TOOLKIT_STACK_NAME = "CDKToolkit-platform"
+
 # Error codes a freshly-vended member account returns until its STS/IAM converges, none
 # retried by botocore. Lives in this dep-free leaf so both the fast-scan engine (shipped to
 # the Lambda closure) and the host retry classifier in utils/retry can import it.

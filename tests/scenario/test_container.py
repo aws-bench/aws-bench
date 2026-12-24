@@ -809,6 +809,13 @@ def test_start_writes_credential_process_config_and_creds_file(sc):
             assert "[profile PRIMARY]" in body
             assert "credential_process" in body
             assert "credential_source = Environment" not in body
+            # ~/.cdk.json points every cdk command at the framework's own bootstrap.
+            cdk_execs = [c for c, _ in fake.calls if c[:1] == ["exec"] and "/.cdk.json" in c[-1]]
+            assert cdk_execs, "expected an exec writing ~/.cdk.json"
+            assert (
+                '{"toolkitStackName": "CDKToolkit-platform", '
+                '"context": {"@aws-cdk/core:bootstrapQualifier": "platform"}}'
+            ) in cdk_execs[0][-1]
         finally:
             asyncio.run(sc.stop(delete=True))
 

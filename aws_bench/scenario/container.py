@@ -37,7 +37,11 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from tempfile import SpooledTemporaryFile
 
-from aws_bench.account_management.constants import ORG_ACCESS_ROLE
+from aws_bench.account_management.constants import (
+    CDK_QUALIFIER,
+    CDK_TOOLKIT_STACK_NAME,
+    ORG_ACCESS_ROLE,
+)
 from aws_bench.constants import DEFAULT_REGION
 from aws_bench.logging.logger import get_logger
 from aws_bench.scenario.config import EnvironmentConfig
@@ -265,6 +269,9 @@ class ScenarioContainer:
         # Scripts select an account with AWS_PROFILE=<tag>; each profile's
         # credential_process reads the file the refresher keeps fresh.
         await self.write_file("~/.aws/config", self._build_aws_config())
+        # User-level CDK settings: every cdk command in the scripts (bootstrap, deploy,
+        # destroy) then uses the framework's own bootstrap, with no change to the scripts.
+        await self.write_file("~/.cdk.json", self._build_cdk_config())
         self._refresh_task = asyncio.create_task(
             run_credential_refresh_loop(self._write_all_creds_files, expires_at, self._log)
         )
@@ -291,6 +298,16 @@ class ScenarioContainer:
                 f"region = {DEFAULT_REGION}\n"
             )
         return "\n".join(parts)
+
+    @staticmethod
+    def _build_cdk_config() -> str:
+        """Render ``~/.cdk.json`` — points the CDK CLI at the framework's bootstrap."""
+        return json.dumps(
+            {
+                "toolkitStackName": CDK_TOOLKIT_STACK_NAME,
+                "context": {"@aws-cdk/core:bootstrapQualifier": CDK_QUALIFIER},
+            }
+        )
 
     def _write_creds_file(self, tag: str) -> datetime:
         """Mint fresh creds for ``tag``, write its credential_process file, return expiry.

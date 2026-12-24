@@ -3,6 +3,7 @@
 import json
 
 import boto3
+import pytest
 from moto import mock_aws
 
 from aws_bench.resource_management.snapshot.models import StackMetadata
@@ -203,9 +204,10 @@ def test_check_template_hash_collects_all_mismatched_stacks():
     assert "+1 more" in result.error_reason
 
 
+@pytest.mark.parametrize("toolkit_stack", ["CDKToolkit", "CDKToolkit-platform"])
 @mock_aws
-def test_check_template_hash_skips_cdk_toolkit():
-    """Test that CDKToolkit is skipped during template verification."""
+def test_check_template_hash_skips_cdk_toolkit(toolkit_stack: str):
+    """Both bootstrap stacks (CDK default and the framework's) skip template verification."""
     session = boto3.Session(region_name="us-east-1")
     cfn = session.client("cloudformation")
     inspector = StackInspector(session)
@@ -213,13 +215,13 @@ def test_check_template_hash_skips_cdk_toolkit():
     # Create CDKToolkit stack
     template = {"AWSTemplateFormatVersion": "2010-09-09", "Resources": {}}
     cfn.create_stack(
-        StackName="CDKToolkit",
+        StackName=toolkit_stack,
         TemplateBody=json.dumps(template),
     )
 
     # Define baseline with different hash (should be skipped)
     stack_metadata = {
-        "CDKToolkit": StackMetadata(
+        toolkit_stack: StackMetadata(
             status="CREATE_COMPLETE",
             template_hash="sha256:different",
         )
