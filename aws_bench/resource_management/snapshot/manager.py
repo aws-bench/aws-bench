@@ -107,6 +107,7 @@ class SnapshotManager:
             self._backend = S3StorageBackend(
                 session=mgmt_session,
                 bucket_name=state_bucket,
+                expected_bucket_owner=account_id,
             )
 
         return self._backend

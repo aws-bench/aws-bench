@@ -17,11 +17,12 @@ from aws_bench.utils.concurrent import build_client
 
 logger = get_logger(__name__)
 
-# Buckets this process has provisioned. One management account → one shared
-# state bucket, so provisioning runs once per process; later backends skip it,
-# avoiding the OperationAborted race on concurrent config PUTs. The lock guards
-# concurrent first-timers (backends are built on to_thread/executor workers).
-_provisioned_buckets: set[str] = set()
+# Bucket-owner pairs this process has provisioned. One management account → one
+# shared state bucket, so provisioning runs once per process; later backends skip
+# it, avoiding the OperationAborted race on concurrent config PUTs. Including the
+# expected owner prevents a backend for the same name but a different account from
+# bypassing ownership verification through this cache.
+_provisioned_buckets: set[tuple[str, str]] = set()
 _provisioned_buckets_lock = threading.Lock()
 
 # S3 configuration constants
@@ -63,6 +64,7 @@ class S3StorageBackend:
         self,
         session: boto3.Session,
         bucket_name: str,
+        expected_bucket_owner: str,
         prefix: str = DEFAULT_PREFIX,
         region: str = DEFAULT_REGION,
     ):
@@ -71,11 +73,12 @@ class S3StorageBackend:
         Args:
             session: Boto3 session with management account credentials
             bucket_name: S3 bucket name (globally unique)
+            expected_bucket_owner: Management account ID that must own the bucket
             prefix: Key prefix for all operations
             region: Region to create bucket (default: us-east-1)
 
         Raises:
-            StorageError: If bucket check or creation fails
+            StorageError: If bucket ownership cannot be verified, or creation fails
         """
         # Configure S3 client with retry
         config = Config(
@@ -85,6 +88,7 @@ class S3StorageBackend:
         )
         self._s3 = build_client(session, "s3", region_name=region, config=config)
         self._bucket = bucket_name
+        self._expected_bucket_owner = expected_bucket_owner
         self._prefix = prefix
         self._region = region
 
@@ -98,19 +102,23 @@ class S3StorageBackend:
         for the same bucket skip the idempotent PUTs (see ``_provisioned_buckets``).
 
         Raises:
-            StorageError: If bucket check or creation fails
+            StorageError: If bucket ownership cannot be verified, or creation fails
         """
-        if self._bucket in _provisioned_buckets:
+        provisioning_key = (self._bucket, self._expected_bucket_owner)
+        if provisioning_key in _provisioned_buckets:
             return
 
         # Re-check under the lock so concurrent first-timers provision exactly once.
         with _provisioned_buckets_lock:
-            if self._bucket in _provisioned_buckets:
+            if provisioning_key in _provisioned_buckets:
                 return
 
             try:
-                self._s3.head_bucket(Bucket=self._bucket)
-                logger.debug(f"S3 bucket exists: {self._bucket}")
+                self._s3.head_bucket(
+                    Bucket=self._bucket,
+                    ExpectedBucketOwner=self._expected_bucket_owner,
+                )
+                logger.debug(f"S3 bucket exists and ownership is verified: {self._bucket}")
 
             except ClientError as e:
                 error_code = e.response["Error"]["Code"]
@@ -120,14 +128,17 @@ class S3StorageBackend:
 
                 elif error_code == ERROR_CODE_403:
                     raise StorageError(
-                        f"S3 bucket '{self._bucket}' exists but you don't have access. "
-                        f"Check IAM permissions for the management account."
+                        f"Could not verify that management account "
+                        f"'{self._expected_bucket_owner}' owns S3 bucket '{self._bucket}'. "
+                        f"The bucket may be owned by another AWS account, or the current "
+                        f"role may lack the required S3 permissions. No state bucket "
+                        f"configuration or snapshot operation was attempted."
                     )
                 else:
                     raise StorageError(f"Failed to check S3 bucket '{self._bucket}': {e}")
 
             self._configure_bucket()
-            _provisioned_buckets.add(self._bucket)
+            _provisioned_buckets.add(provisioning_key)
 
     def _create_bucket(self) -> None:
         """Create S3 bucket (no configuration applied here).
@@ -188,7 +199,11 @@ class S3StorageBackend:
         bucket's config (the in-process race is already excluded by provisioning
         once; see ``_provisioned_buckets``).
         """
-        getattr(self._s3, operation)(Bucket=self._bucket, **kwargs)
+        getattr(self._s3, operation)(
+            Bucket=self._bucket,
+            ExpectedBucketOwner=self._expected_bucket_owner,
+            **kwargs,
+        )
 
     def _configure_bucket(self) -> None:
         """Apply bucket configuration (idempotent).
@@ -287,6 +302,7 @@ class S3StorageBackend:
             # Prepare put_object kwargs
             put_kwargs = {
                 "Bucket": self._bucket,
+                "ExpectedBucketOwner": self._expected_bucket_owner,
                 "Key": full_key,
                 "Body": data,
             }
@@ -308,7 +324,11 @@ class S3StorageBackend:
 
             if error_code == ERROR_CODE_PRECONDITION_FAILED:
                 try:
-                    head_response = self._s3.head_object(Bucket=self._bucket, Key=full_key)
+                    head_response = self._s3.head_object(
+                        Bucket=self._bucket,
+                        ExpectedBucketOwner=self._expected_bucket_owner,
+                        Key=full_key,
+                    )
                     actual_etag = head_response["ETag"].strip('"')
                     raise StorageConflictError(
                         key=full_key, expected=expected_etag, actual=actual_etag
@@ -347,7 +367,11 @@ class S3StorageBackend:
         logger.debug(f"Loading from {full_key}")
 
         try:
-            response = self._s3.get_object(Bucket=self._bucket, Key=full_key)
+            response = self._s3.get_object(
+                Bucket=self._bucket,
+                ExpectedBucketOwner=self._expected_bucket_owner,
+                Key=full_key,
+            )
 
             # Read data and extract ETag
             data = response["Body"].read()
@@ -385,7 +409,11 @@ class S3StorageBackend:
         logger.debug(f"Checking existence of {full_key}")
 
         try:
-            self._s3.head_object(Bucket=self._bucket, Key=full_key)
+            self._s3.head_object(
+                Bucket=self._bucket,
+                ExpectedBucketOwner=self._expected_bucket_owner,
+                Key=full_key,
+            )
             logger.debug(f"Key exists: {full_key}")
             return True
 
@@ -416,7 +444,11 @@ class S3StorageBackend:
         logger.debug(f"Deleting {full_key}")
 
         try:
-            self._s3.delete_object(Bucket=self._bucket, Key=full_key)
+            self._s3.delete_object(
+                Bucket=self._bucket,
+                ExpectedBucketOwner=self._expected_bucket_owner,
+                Key=full_key,
+            )
             logger.debug(f"Deleted {full_key}")
 
         except ClientError as e:
@@ -445,7 +477,11 @@ class S3StorageBackend:
         try:
             keys = []
             paginator = self._s3.get_paginator("list_objects_v2")
-            page_iterator = paginator.paginate(Bucket=self._bucket, Prefix=full_prefix)
+            page_iterator = paginator.paginate(
+                Bucket=self._bucket,
+                ExpectedBucketOwner=self._expected_bucket_owner,
+                Prefix=full_prefix,
+            )
 
             for page in page_iterator:
                 # S3 returns no 'Contents' key if no objects match
@@ -499,7 +535,9 @@ class S3StorageBackend:
 
             # Perform batch delete
             response = self._s3.delete_objects(
-                Bucket=self._bucket, Delete={"Objects": delete_objects}
+                Bucket=self._bucket,
+                ExpectedBucketOwner=self._expected_bucket_owner,
+                Delete={"Objects": delete_objects},
             )
 
             # Build result dict (default all to success)
