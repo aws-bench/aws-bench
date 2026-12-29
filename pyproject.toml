@@ -41,7 +41,7 @@ aws-bench = "aws_bench.cli.main:app"
 
 [project.optional-dependencies]
 mlflow = [
-    "mlflow-skinny>=3.0.0",
+    "mlflow-skinny>=3.18.0",
     "requests-auth-aws-sigv4",
     "gitpython>=3.1.59",
     "pyasn1>=0.6.4",
