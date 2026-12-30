@@ -43,6 +43,16 @@ logger = get_logger(__name__)
 REGION_SCAN_ERROR_KEY = "_scan_error"
 REGION_TASK_ERROR_KEY = "_task_error"
 
+# Access-granting types: a failed listing of one of these can hide a live
+# credential or execution path, so it makes the scan incomplete. The global IAM
+# types are listed identically from every region, so they only count when no
+# region listed them successfully.
+GLOBAL_ACCESS_GRANTING_TYPES = frozenset({"AWS::IAM::Role", "AWS::IAM::User", "AWS::IAM::AccessKey"})
+ACCESS_GRANTING_TYPES = GLOBAL_ACCESS_GRANTING_TYPES | {
+    "AWS::Lambda::Function",
+    "AWS::S3::BucketPolicy",
+}
+
 
 class ExistenceCheckCache:
     """Thread-safe memo of CCAPI existence-check outcomes for ONE cleanup run.
@@ -173,6 +183,16 @@ class AccountScanner:
         failed_regions = {
             key: val for key, val in failed.items() if key.endswith(region_failure_suffixes)
         }
+        scanned_regions = set(regions) - {key.split("/", 1)[0] for key in failed_regions}
+        for key, val in failed.items():
+            rtype = key.partition("/")[2]
+            if rtype not in ACCESS_GRANTING_TYPES:
+                continue
+            if rtype in GLOBAL_ACCESS_GRANTING_TYPES and any(
+                f"{other}/{rtype}" not in failed for other in scanned_regions
+            ):
+                continue
+            failed_regions[key] = val
 
         if total:
             logger.warning("Post-cleanup scan found %d orphaned resource(s)", total)
