@@ -222,14 +222,13 @@ class PreexistingStateStore:
             return self._read_unlocked()
 
     def mark(self, account_id: str) -> None:
-        """Persist a contamination flag, treating an absent file as an empty set.
+        """Persist a contamination flag, failing closed on an absent file.
 
-        Adding a flag only narrows what aws-bench will reuse, so starting from
-        empty here cannot mark a dirty account clean. ``clear`` and
-        ``contaminated`` can, and so both fail closed on an absent file instead.
+        Recreating an absent file here would drop every flag the lost file held
+        and mark those dirty accounts clean, so only ``initialize`` creates it.
         """
         with file_lock(self.path):
-            values = self._read_unlocked() if self.path.exists() else set()
+            values = self._read_unlocked()
             values.add(account_id)
             self._write_unlocked(values)
 
