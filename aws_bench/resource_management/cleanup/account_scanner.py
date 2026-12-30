@@ -47,7 +47,13 @@ REGION_TASK_ERROR_KEY = "_task_error"
 # credential or execution path, so it makes the scan incomplete. The global IAM
 # types are listed identically from every region, so they only count when no
 # region listed them successfully.
-GLOBAL_ACCESS_GRANTING_TYPES = frozenset({"AWS::IAM::Role", "AWS::IAM::User", "AWS::IAM::AccessKey"})
+GLOBAL_ACCESS_GRANTING_TYPES = frozenset(
+    {
+        "AWS::IAM::Role",
+        "AWS::IAM::User",
+        "AWS::IAM::AccessKey",
+    }
+)
 ACCESS_GRANTING_TYPES = GLOBAL_ACCESS_GRANTING_TYPES | {
     "AWS::Lambda::Function",
     "AWS::S3::BucketPolicy",
