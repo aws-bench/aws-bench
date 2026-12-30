@@ -80,6 +80,43 @@ def test_managed_mode_still_uses_the_s3_state_bucket(monkeypatch):
         assert isinstance(manager._storage, S3StorageBackend)
 
 
+def test_managed_mode_passes_management_account_as_expected_bucket_owner():
+    """The account used in the bucket name is also enforced as its owner."""
+    mgmt_session = MagicMock()
+    credential_provider = MagicMock()
+    credential_provider.get_management_session.return_value = mgmt_session
+    sts = MagicMock()
+    sts.get_caller_identity.return_value = {"Account": "123456789012"}
+    backend = MagicMock()
+
+    with (
+        patch(
+            "aws_bench.resource_management.snapshot.manager.active_account_config",
+            return_value=None,
+        ),
+        patch(
+            "aws_bench.resource_management.snapshot.manager.CredentialProvider.get",
+            return_value=credential_provider,
+        ),
+        patch(
+            "aws_bench.resource_management.snapshot.manager.build_client",
+            return_value=sts,
+        ),
+        patch(
+            "aws_bench.resource_management.snapshot.manager.S3StorageBackend",
+            return_value=backend,
+        ) as backend_cls,
+    ):
+        manager = SnapshotManager()
+        assert manager._storage is backend
+
+    backend_cls.assert_called_once_with(
+        session=mgmt_session,
+        bucket_name="awsbench-state-123456789012",
+        expected_bucket_owner="123456789012",
+    )
+
+
 @pytest.fixture
 def sample_snapshot():
     """Create a sample snapshot for testing."""
