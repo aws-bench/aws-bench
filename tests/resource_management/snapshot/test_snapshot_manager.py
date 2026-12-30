@@ -3,7 +3,7 @@ import json
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import boto3
 import pytest
@@ -17,7 +17,12 @@ from aws_bench.resource_management.exceptions import (
     SnapshotNotFoundError,
     SnapshotRegionMismatchError,
 )
-from aws_bench.resource_management.snapshot.manager import SnapshotManager
+from aws_bench.resource_management.snapshot.manager import (
+    ACCOUNT_REGIONAL_NAMESPACE,
+    STATE_BUCKET_NAMESPACE_ENV_VAR,
+    SnapshotManager,
+    StateBucketNamespace,
+)
 from aws_bench.resource_management.snapshot.models import (
     DriftBaseline,
     ResourceDrift,
@@ -27,7 +32,7 @@ from aws_bench.resource_management.snapshot.models import (
     SnapshotStage,
     StackMetadata,
 )
-from aws_bench.resource_management.storage.exceptions import StorageConflictError
+from aws_bench.resource_management.storage.exceptions import StorageConflictError, StorageError
 from aws_bench.resource_management.storage.local_storage_backend import LocalStorageBackend
 from aws_bench.resource_management.storage.s3_backend import S3StorageBackend
 
@@ -102,6 +107,11 @@ def test_managed_mode_passes_management_account_as_expected_bucket_owner():
             "aws_bench.resource_management.snapshot.manager.build_client",
             return_value=sts,
         ),
+        patch.object(
+            SnapshotManager,
+            "_select_s3_bucket",
+            return_value=("awsbench-state-123456789012", None),
+        ),
         patch(
             "aws_bench.resource_management.snapshot.manager.S3StorageBackend",
             return_value=backend,
@@ -114,7 +124,149 @@ def test_managed_mode_passes_management_account_as_expected_bucket_owner():
         session=mgmt_session,
         bucket_name="awsbench-state-123456789012",
         expected_bucket_owner="123456789012",
+        bucket_namespace=None,
     )
+
+
+def _head_bucket_error(code: str) -> ClientError:
+    return ClientError(
+        {"Error": {"Code": code, "Message": code}},
+        "HeadBucket",
+    )
+
+
+def test_bucket_selection_reuses_account_regional_bucket(monkeypatch):
+    """An existing regional bucket is reused when no owned legacy bucket exists."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = [_head_bucket_error("404"), {}]
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    selected = SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+    assert selected == (
+        "awsbench-state-123456789012-us-east-1-an",
+        ACCOUNT_REGIONAL_NAMESPACE,
+    )
+    assert s3.head_bucket.call_args_list == [
+        call(
+            Bucket="awsbench-state-123456789012",
+            ExpectedBucketOwner="123456789012",
+        ),
+        call(
+            Bucket="awsbench-state-123456789012-us-east-1-an",
+            ExpectedBucketOwner="123456789012",
+        ),
+    ]
+
+
+def test_bucket_selection_reuses_owned_legacy_bucket(monkeypatch):
+    """An owned legacy bucket keeps existing snapshots in place."""
+    s3 = MagicMock()
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    selected = SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+    assert selected == ("awsbench-state-123456789012", None)
+    s3.head_bucket.assert_called_once_with(
+        Bucket="awsbench-state-123456789012",
+        ExpectedBucketOwner="123456789012",
+    )
+
+
+def test_bucket_selection_uses_account_regional_for_new_installation(monkeypatch):
+    """No existing state means new installations use the protected namespace."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = [_head_bucket_error("404"), _head_bucket_error("404")]
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    selected = SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+    assert selected == (
+        "awsbench-state-123456789012-us-east-1-an",
+        ACCOUNT_REGIONAL_NAMESPACE,
+    )
+
+
+def test_bucket_selection_explicit_recovery_skips_legacy(monkeypatch):
+    """Explicit account regional recovery never probes an ambiguous legacy name."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = _head_bucket_error("404")
+    monkeypatch.setenv(
+        STATE_BUCKET_NAMESPACE_ENV_VAR,
+        StateBucketNamespace.ACCOUNT_REGIONAL.value,
+    )
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    selected = SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+    assert selected == (
+        "awsbench-state-123456789012-us-east-1-an",
+        ACCOUNT_REGIONAL_NAMESPACE,
+    )
+    assert s3.head_bucket.call_count == 1
+
+
+def test_bucket_selection_auto_rediscovers_recovered_regional_bucket(monkeypatch):
+    """Auto mode reuses regional state after a legacy-name recovery."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = [_head_bucket_error("403"), {}]
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    selected = SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+    assert selected == (
+        "awsbench-state-123456789012-us-east-1-an",
+        ACCOUNT_REGIONAL_NAMESPACE,
+    )
+
+
+def test_bucket_selection_fails_closed_on_ambiguous_legacy_403(monkeypatch):
+    """A legacy 403 cannot silently abandon trusted snapshots."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = [_head_bucket_error("403"), _head_bucket_error("404")]
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    with pytest.raises(StorageError, match="new environment with no trusted legacy snapshots"):
+        SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+
+def test_bucket_selection_fails_on_account_regional_permission_error(monkeypatch):
+    """An account regional 403 remains an IAM error rather than falling back."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = [_head_bucket_error("404"), _head_bucket_error("403")]
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    with pytest.raises(StorageError, match="Check the current role's S3 permissions"):
+        SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+
+def test_bucket_selection_rejects_invalid_environment_value(monkeypatch):
+    """Non-CLI callers get a clear error for an invalid environment override."""
+    monkeypatch.setenv(STATE_BUCKET_NAMESPACE_ENV_VAR, "invalid")
+
+    with pytest.raises(StorageError, match=STATE_BUCKET_NAMESPACE_ENV_VAR):
+        SnapshotManager._requested_state_bucket_namespace()
 
 
 @pytest.fixture
@@ -186,17 +338,39 @@ def test_save_snapshot(temp_snapshot_dir, sample_snapshot):
     manager = create_test_manager()
     manager.save_snapshot("test-env", sample_snapshot)
 
-    # Verify S3 file was created (bucket is awsbench-state-{account-id})
+    # Verify S3 file was created in the account regional state bucket.
     # Note: S3StorageBackend uses "snapshots/" prefix by default
     mgmt_session = boto3.Session(region_name="us-east-1")
     s3 = mgmt_session.client("s3", region_name="us-east-1")
     s3_key = "snapshots/test-env/post-setup/123456789012/baseline.json"
-    obj = s3.get_object(Bucket="awsbench-state-123456789012", Key=s3_key)
+    obj = s3.get_object(
+        Bucket="awsbench-state-123456789012-us-east-1-an",
+        Key=s3_key,
+    )
     data = json.loads(obj["Body"].read())
 
     assert data["account_id"] == "123456789012"
     assert data["environment_id"] == "env-test"
     assert data["scenario_hash"] == "abc123"
+
+
+@mock_aws
+def test_managed_mode_reuses_existing_legacy_snapshot_bucket(sample_snapshot):
+    """An owned legacy bucket remains the source of truth after upgrade."""
+    session = boto3.Session(region_name="us-east-1")
+    s3 = session.client("s3", region_name="us-east-1")
+    s3.create_bucket(Bucket="awsbench-state-123456789012")
+    manager = create_test_manager()
+
+    manager.save_snapshot("legacy-env", sample_snapshot)
+    loaded = manager.load_snapshot("legacy-env", sample_snapshot.account_id)
+
+    assert loaded.environment_id == sample_snapshot.environment_id
+    key = "snapshots/legacy-env/post-setup/123456789012/baseline.json"
+    assert s3.get_object(Bucket="awsbench-state-123456789012", Key=key)["Body"].read()
+    with pytest.raises(ClientError) as error:
+        s3.head_bucket(Bucket="awsbench-state-123456789012-us-east-1-an")
+    assert error.value.response["Error"]["Code"] == "404"
 
 
 @mock_aws
@@ -245,7 +419,11 @@ def test_load_snapshot_corrupted_json(temp_snapshot_dir, sample_snapshot):
     # Corrupt the snapshot by writing invalid JSON
     s3 = boto3.client("s3", region_name="us-east-1")
     s3_key = "snapshots/test-env/post-setup/123456789012/baseline.json"
-    s3.put_object(Bucket="awsbench-state-123456789012", Key=s3_key, Body=b"corrupted{invalid json")
+    s3.put_object(
+        Bucket="awsbench-state-123456789012-us-east-1-an",
+        Key=s3_key,
+        Body=b"corrupted{invalid json",
+    )
 
     # Loading should raise JSONDecodeError, not SnapshotNotFoundError
     with pytest.raises(json.JSONDecodeError):

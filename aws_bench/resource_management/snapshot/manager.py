@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from concurrent.futures import as_completed
 from dataclasses import asdict
 from datetime import datetime, timezone
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -45,10 +47,11 @@ from aws_bench.resource_management.snapshot.models import (
 from aws_bench.resource_management.storage import SnapshotStorage
 from aws_bench.resource_management.storage.exceptions import (
     StorageConflictError,
+    StorageError,
     StorageNotFoundError,
 )
 from aws_bench.resource_management.storage.local_storage_backend import LocalStorageBackend
-from aws_bench.resource_management.storage.s3_backend import S3StorageBackend
+from aws_bench.resource_management.storage.s3_backend import DEFAULT_REGION, S3StorageBackend
 from aws_bench.utils.concurrent import build_client, interruptible_executor, raise_if_shutdown
 from aws_bench.utils.credentials_provider import (
     CredentialProvider,
@@ -60,6 +63,23 @@ from aws_bench.utils.retry import is_region_access_transient
 logger = get_logger(__name__)
 
 STATE_BUCKET_PREFIX = "awsbench-state-"
+STATE_BUCKET_NAMESPACE_ENV_VAR = "AWS_BENCH_STATE_BUCKET_NAMESPACE"
+ACCOUNT_REGIONAL_NAMESPACE = "account-regional"
+
+
+class StateBucketNamespace(StrEnum):
+    """State-bucket namespace selection requested by the operator."""
+
+    AUTO = "auto"
+    ACCOUNT_REGIONAL = ACCOUNT_REGIONAL_NAMESPACE
+
+
+class BucketProbeStatus(StrEnum):
+    """Expected-owner HeadBucket result used during namespace selection."""
+
+    EXISTS = "exists"
+    MISSING = "missing"
+    FORBIDDEN = "forbidden"
 
 
 class SnapshotManager:
@@ -75,15 +95,93 @@ class SnapshotManager:
         self._backend: SnapshotStorage | None = None
         self._etags: dict[SnapshotKey, str] = {}
 
+    @staticmethod
+    def _requested_state_bucket_namespace() -> StateBucketNamespace:
+        """Return the operator's requested namespace, defaulting to automatic selection."""
+        raw = os.environ.get(STATE_BUCKET_NAMESPACE_ENV_VAR, StateBucketNamespace.AUTO).strip()
+        try:
+            return StateBucketNamespace(raw)
+        except ValueError as error:
+            choices = ", ".join(namespace.value for namespace in StateBucketNamespace)
+            raise StorageError(
+                f"Invalid {STATE_BUCKET_NAMESPACE_ENV_VAR} value '{raw}'. "
+                f"Expected one of: {choices}."
+            ) from error
+
+    @staticmethod
+    def _probe_owned_bucket(s3, bucket_name: str, account_id: str) -> BucketProbeStatus:
+        """Classify an expected-owner bucket without conflating missing and forbidden."""
+        try:
+            s3.head_bucket(Bucket=bucket_name, ExpectedBucketOwner=account_id)
+            return BucketProbeStatus.EXISTS
+        except ClientError as error:
+            code = error.response["Error"]["Code"]
+            if code in ("404", "NoSuchBucket"):
+                return BucketProbeStatus.MISSING
+            if code in ("403", "AccessDenied"):
+                return BucketProbeStatus.FORBIDDEN
+            raise StorageError(f"Failed to check S3 bucket '{bucket_name}': {error}") from error
+
+    @staticmethod
+    def _legacy_bucket_forbidden(bucket_name: str, account_id: str) -> StorageError:
+        """Build the fail-closed legacy ownership or IAM error."""
+        return StorageError(
+            f"Could not verify that management account '{account_id}' owns legacy "
+            f"state bucket '{bucket_name}'. The bucket may be owned by another AWS "
+            f"account, or the current role may lack the required S3 permissions. "
+            "For a new environment with no trusted legacy snapshots, rerun "
+            "'aws-bench env init' with "
+            "'--state-bucket-namespace account-regional'. Do not use that option "
+            "to bypass an access error for an existing environment."
+        )
+
+    @staticmethod
+    def _regional_bucket_forbidden(bucket_name: str, account_id: str) -> StorageError:
+        """Build the account regional IAM error."""
+        return StorageError(
+            f"Could not verify access to account regional state bucket "
+            f"'{bucket_name}' for management account '{account_id}'. Check the "
+            "current role's S3 permissions."
+        )
+
+    def _select_s3_bucket(self, session: boto3.Session, account_id: str) -> tuple[str, str | None]:
+        """Select an owned legacy bucket or the account regional namespace."""
+        s3 = build_client(session, "s3", region_name=DEFAULT_REGION)
+        regional_bucket = f"{STATE_BUCKET_PREFIX}{account_id}-{DEFAULT_REGION}-an"
+        legacy_bucket = f"{STATE_BUCKET_PREFIX}{account_id}"
+        requested = self._requested_state_bucket_namespace()
+
+        if requested is StateBucketNamespace.ACCOUNT_REGIONAL:
+            regional = self._probe_owned_bucket(s3, regional_bucket, account_id)
+            if regional is BucketProbeStatus.FORBIDDEN:
+                raise self._regional_bucket_forbidden(regional_bucket, account_id)
+            return regional_bucket, ACCOUNT_REGIONAL_NAMESPACE
+
+        # Probe legacy first so an existing installation does not need permission
+        # on the not-yet-created account regional bucket merely to keep working.
+        legacy = self._probe_owned_bucket(s3, legacy_bucket, account_id)
+        if legacy is BucketProbeStatus.EXISTS:
+            return legacy_bucket, None
+
+        regional = self._probe_owned_bucket(s3, regional_bucket, account_id)
+        if regional is BucketProbeStatus.EXISTS:
+            return regional_bucket, ACCOUNT_REGIONAL_NAMESPACE
+        if regional is BucketProbeStatus.FORBIDDEN:
+            raise self._regional_bucket_forbidden(regional_bucket, account_id)
+        if legacy is BucketProbeStatus.FORBIDDEN:
+            raise self._legacy_bucket_forbidden(legacy_bucket, account_id)
+
+        return regional_bucket, ACCOUNT_REGIONAL_NAMESPACE
+
     @property
     def _storage(self) -> SnapshotStorage:
-        """Lazily initialize the storage backend on first access.
+        """Lazily initialize the selected local or S3 storage backend.
 
         Pre-existing mode has no management account to hold a state bucket, and a
         bucket in the account under test would put benchmark state inside the
         agent's blast radius, so state goes to host-local disk instead. Managed
-        mode derives its bucket from the management account
-        (``awsbench-state-{account-id}``).
+        mode reuses an owned legacy bucket when present; otherwise it creates or
+        reuses the management account's account regional namespace bucket.
 
         Returns:
             Initialized storage backend
@@ -97,17 +195,15 @@ class SnapshotManager:
             logger.debug("Initializing S3 storage backend (lazy)")
             mgmt_session = CredentialProvider.get().get_management_session()
 
-            # Auto-derive bucket name from management account
             sts = build_client(mgmt_session, "sts")
-            identity = sts.get_caller_identity()
-            account_id = identity["Account"]
-            state_bucket = f"{STATE_BUCKET_PREFIX}{account_id}"
+            account_id = sts.get_caller_identity()["Account"]
+            state_bucket, bucket_namespace = self._select_s3_bucket(mgmt_session, account_id)
 
-            # Create S3 storage backend
             self._backend = S3StorageBackend(
                 session=mgmt_session,
                 bucket_name=state_bucket,
                 expected_bucket_owner=account_id,
+                bucket_namespace=bucket_namespace,
             )
 
         return self._backend

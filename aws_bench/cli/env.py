@@ -78,6 +78,10 @@ from aws_bench.resource_management.ccapi.models import MAX_WORKERS_ACCOUNT
 from aws_bench.resource_management.manager import list_account_stacks
 from aws_bench.resource_management.models import QuotaStatus
 from aws_bench.resource_management.quota_manager import QuotaManager
+from aws_bench.resource_management.snapshot.manager import (
+    STATE_BUCKET_NAMESPACE_ENV_VAR,
+    StateBucketNamespace,
+)
 from aws_bench.resource_management.snapshot.models import SnapshotResult
 from aws_bench.scenario.events import ScenarioPhase
 from aws_bench.scenario.exceptions import InsufficientQuotaError
@@ -103,6 +107,14 @@ def _apply_debug(debug: bool) -> None:
     """Raise the console log level to DEBUG for ``--debug`` (run.log is always DEBUG)."""
     if debug:
         set_console_level(logging.DEBUG)
+
+
+def _apply_state_bucket_namespace(namespace: StateBucketNamespace) -> None:
+    """Apply the env-init namespace choice for SnapshotManager instances in this process."""
+    if namespace is StateBucketNamespace.AUTO:
+        os.environ.pop(STATE_BUCKET_NAMESPACE_ENV_VAR, None)
+    else:
+        os.environ[STATE_BUCKET_NAMESPACE_ENV_VAR] = namespace.value
 
 
 def _describe_org_account_quota(quota_manager: QuotaManager) -> str:
@@ -299,6 +311,20 @@ def init(
     registry_path: RegistryPathOption = None,
     include_scenarios: IncludeScenariosOption = None,
     exclude_scenarios: ExcludeScenariosOption = None,
+    state_bucket_namespace: Annotated[
+        StateBucketNamespace,
+        Option(
+            "--state-bucket-namespace",
+            envvar=STATE_BUCKET_NAMESPACE_ENV_VAR,
+            help=(
+                "State-bucket namespace selection. 'auto' reuses an owned legacy "
+                "bucket, then an existing account regional bucket, and creates an "
+                "account regional bucket for a new installation. Use 'account-regional' "
+                "only to initialize a new environment when the legacy name is occupied."
+            ),
+            rich_help_panel="Init Settings",
+        ),
+    ] = StateBucketNamespace.AUTO,
     n_concurrent: Annotated[
         int,
         Option(
@@ -354,6 +380,7 @@ def init(
 ) -> None:
     """Initialize the testing environment: provision accounts and submit quotas."""
     _apply_debug(debug)
+    _apply_state_bucket_namespace(state_bucket_namespace)
     dataset_cfg = _build_env_dataset_config(
         scenario_path,
         dataset,
