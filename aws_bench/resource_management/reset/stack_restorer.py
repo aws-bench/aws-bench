@@ -251,7 +251,7 @@ class StackRestorer:
             # the stack is already gone. The goal here is for the stack to be
             # ABSENT so setup recreates it — already-absent satisfies that, so
             # treat it as a successful delete rather than a reset-failing error.
-            if "not found in any region" in str(e):
+            if "not found in any region" in str(e) or "not found in region" in str(e):
                 logger.debug(
                     f"{stack_name}: Already absent; will be recreated by 'aws-bench env setup'"
                 )

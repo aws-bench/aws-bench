@@ -299,7 +299,10 @@ class ResetManager:
             # a boto3 Session isn't thread-safe for client creation. account_id is
             # threaded in so it skips the STS get_caller_identity lookup.
             region_cleanup = CleanupManager(
-                region_session, output_dir=self._output_dir, account_id=account_id
+                region_session,
+                output_dir=self._output_dir,
+                account_id=account_id,
+                stack_region=region,
             )
             region_restorer = StackRestorer(region_session, region_cleanup)
 
