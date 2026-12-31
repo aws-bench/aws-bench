@@ -31,6 +31,31 @@ def test_prepare_skips_service_linked_role():
     session.client.assert_not_called()
 
 
+def test_prepare_does_not_skip_unreserved_service_role_prefix():
+    session, iam = _session_with_iam()
+
+    def paginator(op: str) -> MagicMock:
+        pages = {
+            "list_attached_role_policies": [
+                {"AttachedPolicies": [{"PolicyArn": "arn:aws:iam::aws:policy/ReadOnlyAccess"}]}
+            ],
+            "list_role_policies": [],
+            "list_instance_profiles_for_role": [],
+        }
+        paginator = MagicMock()
+        paginator.paginate.return_value = pages[op]
+        return paginator
+
+    iam.get_paginator.side_effect = paginator
+    result = _prepare(_role("AWSServiceRoleUserCreated"), session)
+
+    iam.detach_role_policy.assert_called_once_with(
+        RoleName="AWSServiceRoleUserCreated",
+        PolicyArn="arn:aws:iam::aws:policy/ReadOnlyAccess",
+    )
+    assert result.status == HandlerStatus.SUCCESS
+
+
 def test_prepare_skips_protected_role():
     session, iam = _session_with_iam()
     result = _prepare(_role("OrganizationAccountAccessRole"), session)
@@ -147,6 +172,16 @@ class TestDelete:
     def test_skips_service_linked_role(self):
         result = _delete(_role("AWSServiceRoleForECS"), MagicMock())
         assert result.status == HandlerStatus.SKIPPED
+
+    def test_deletes_role_with_unreserved_service_role_prefix(self):
+        session = MagicMock()
+        client = MagicMock()
+        session.client.return_value = client
+
+        result = _delete(_role("AWSServiceRoleUserCreated"), session)
+
+        client.delete_role.assert_called_once_with(RoleName="AWSServiceRoleUserCreated")
+        assert result.status == HandlerStatus.SUCCESS
 
     def test_skips_protected_role(self):
         result = _delete(_role("OrganizationAccountAccessRole"), MagicMock())
