@@ -563,6 +563,35 @@ def test_scan_orphaned_resources_passes_account_id_to_scanner(manager, tmp_path)
     assert mock_scanner_cls.call_args.kwargs.get("account_id") == "123456789012"
 
 
+def test_scan_orphaned_resources_ignores_absent_cached_by_sweep_waves(manager, tmp_path):
+    """A resource a sweep wave confirmed absent but that is live again is still reported.
+
+    Leftover automation can re-create it with the same identifier before the final scan.
+    """
+    from aws_bench.resource_management.ccapi.models import ScanResult
+    from aws_bench.resource_management.cleanup.account_scanner import AccountScanner
+
+    # A sweep wave saw the user gone; automation then re-created it.
+    manager._existence_cache.record("AWS::IAM::User", "recreated-user", confirmed_absent=True)
+    live = {"AWS::IAM::User": [{"Identifier": "recreated-user"}]}
+
+    def scan_all(scanner, regions, include_infra=False):
+        detected = scanner.drop_confirmed_absent(MagicMock(), dict(live))
+        return Mock(scan_result=ScanResult(detected=detected, failed={}), region_counts={})
+
+    with (
+        patch.object(AccountScanner, "_scan_all_regions", autospec=True, side_effect=scan_all),
+        patch(
+            "aws_bench.resource_management.cleanup.account_scanner.CloudControlManager"
+        ) as mock_ccm_cls,
+        patch.object(AccountScanner, "_write_scan_results"),
+    ):
+        mock_ccm_cls.return_value.resource_exists.return_value = True
+        result = asyncio.run(manager._scan_orphaned_resources(tmp_path, ["us-east-1"]))
+
+    assert result.orphaned_resources == {"AWS::IAM::User": ["recreated-user"]}
+
+
 def test_scan_region_resources_passes_account_id_to_scanner(manager):
     """The phase-scan helper builds its AccountScanner with the account id.
 

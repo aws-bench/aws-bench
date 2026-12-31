@@ -815,7 +815,9 @@ class CleanupManager:
             AccountScanner(
                 self._session,
                 account_id=self._get_account_id(),
-                existence_cache=self._existence_cache,
+                # Fresh cache: leftover automation can re-create a resource an earlier
+                # wave confirmed absent, so the final scan must not trust those answers.
+                existence_cache=ExistenceCheckCache(),
             ).run,
             run_dir,
             regions,
