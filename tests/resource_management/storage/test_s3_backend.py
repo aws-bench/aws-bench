@@ -39,6 +39,31 @@ def test_init_auto_creates_bucket():
     assert response["ResponseMetadata"]["HTTPStatusCode"] == 200
 
 
+def test_init_creates_account_regional_bucket_with_namespace():
+    """Account regional creation sends the required namespace parameter."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = ClientError(
+        {"Error": {"Code": "404", "Message": "Not Found"}},
+        "HeadBucket",
+    )
+
+    with patch(
+        "aws_bench.resource_management.storage.s3_backend.build_client",
+        return_value=s3,
+    ):
+        S3StorageBackend(
+            MagicMock(),
+            "awsbench-state-123456789012-us-east-1-an",
+            expected_bucket_owner=EXPECTED_BUCKET_OWNER,
+            bucket_namespace="account-regional",
+        )
+
+    s3.create_bucket.assert_called_once_with(
+        Bucket="awsbench-state-123456789012-us-east-1-an",
+        BucketNamespace="account-regional",
+    )
+
+
 @mock_aws
 def test_init_idempotent_if_bucket_exists():
     """Test init doesn't fail if bucket already exists."""

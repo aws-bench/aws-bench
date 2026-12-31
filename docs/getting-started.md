@@ -144,6 +144,30 @@ If step 4 produces per-trial rewards (see [Checking results](#checking-results))
 
 > **Note:** `env init` opts managed accounts into their declared opt-in regions from the management account and waits up to 30 minutes; AWS enablement can take hours, so after a timeout rerun `env init` to resume. Only scenarios that declare an opt-in region make these calls; for them the management-account credentials need `organizations:EnableAWSServiceAccess`, `account:GetRegionOptStatus`, and `account:EnableRegion`. Pre-existing accounts must have their regions enabled already. Service-quota increases may also need approval: `--wait-for-quotas` blocks until they're ready; without it, check status later with `aws-bench env show`.
 
+### Managed-mode state bucket namespace
+
+Managed mode stores pre-setup and post-setup snapshots in an S3 bucket owned by the management account. Namespace selection defaults to `auto`:
+
+1. An existing correctly owned legacy `awsbench-state-<account-id>` bucket is reused.
+2. Otherwise, an existing account regional bucket is reused.
+3. If neither bucket exists, aws-bench creates `awsbench-state-<account-id>-us-east-1-an` in S3's account regional namespace.
+4. If the legacy check returns `403` and no account regional bucket exists, aws-bench fails instead of silently abandoning possible snapshots. A `403` can mean either wrong ownership or missing IAM permission.
+
+For a **new environment with no trusted legacy snapshots** whose legacy bucket name is occupied by another account, explicitly initialize account regional state:
+
+```bash
+uv run aws-bench env init \
+  --env-name awsbench-env \
+  -d aws-bench-quickstart \
+  --state-bucket-namespace account-regional
+```
+
+Automation can set `AWS_BENCH_STATE_BUCKET_NAMESPACE=account-regional` instead; the CLI option takes precedence. During initialization, aws-bench records the concrete `legacy` or `account-regional` selection on every managed member account. Later `env` commands and `aws-bench run` read those account tags, so every process uses the same bucket without repeating the option. If the accounts are only partially tagged, contain an unsupported value, or disagree, aws-bench fails instead of guessing which snapshots to use.
+
+Do not use this recovery option to bypass an S3 access error for an existing environment. Fix its IAM access instead; switching an existing environment to an empty bucket would abandon the snapshots used by verify, reset, and cleanup. Existing correctly owned legacy buckets remain in place and are not migrated or deleted.
+
+This option has no effect in pre-existing-accounts mode, which stores state on local disk.
+
 ### Optional: permissions boundary on the discovery role
 
 By default `env init` deploys a discovery Lambda and its execution role (`awsbench-fastscan-discovery-role`) in the management account. You can cap that role with an IAM permissions boundary that you own. This is optional and off by default.
