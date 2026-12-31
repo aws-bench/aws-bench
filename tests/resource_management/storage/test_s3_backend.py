@@ -65,15 +65,16 @@ def test_init_preserves_positional_prefix_and_region():
         session,
         "test-bucket",
         "custom-prefix/",
-        "us-east-1",
+        "us-west-2",
         expected_bucket_owner=EXPECTED_BUCKET_OWNER,
     )
 
     backend.save("state.json", b"state", expected_etag=None)
 
-    s3 = session.client("s3", region_name="us-east-1")
+    s3 = session.client("s3", region_name="us-west-2")
     response = s3.get_object(Bucket="test-bucket", Key="custom-prefix/state.json")
     assert response["Body"].read() == b"state"
+    assert s3.get_bucket_location(Bucket="test-bucket")["LocationConstraint"] == "us-west-2"
 
 
 @mock_aws
