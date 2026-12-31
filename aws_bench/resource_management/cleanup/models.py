@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 
+from aws_bench.account_management.constants import CDK_QUALIFIER
 from aws_bench.resource_management.ccapi.models import (
     GLOBAL_RESOURCE_TYPES,
     DeletionFailureEvent,
@@ -26,9 +27,11 @@ STACK_DELETE_CONCURRENCY = 10
 EVENTUAL_CONSISTENCY_WAIT_SEC = 10  # Wait for S3/IAM eventual consistency after deletion
 DELETE_COMPLETE = "DELETE_COMPLETE"
 DELETE_FAILED = "DELETE_FAILED"
-INFRA_PREFIXES = ("CDKToolkit", "cdk-hnb659fds-")
+# Both bootstraps are infrastructure: the framework's own (CDK_QUALIFIER) and CDK's default
+# (hnb659fds), which environments set up before the framework had its own still deploy from.
+INFRA_PREFIXES = ("CDKToolkit", "cdk-hnb659fds-", f"cdk-{CDK_QUALIFIER}-")
 # Bootstrap version param; the scanner emits its ARN, so it needs a substring (not prefix) match.
-INFRA_SUBSTRINGS = ("cdk-bootstrap/hnb659fds/",)
+INFRA_SUBSTRINGS = ("cdk-bootstrap/hnb659fds/", f"cdk-bootstrap/{CDK_QUALIFIER}/")
 
 # CDK bootstrap infra that IS safe to reclaim once a region's stacks are gone:
 # regional, single-owner assets the CDKToolkit stack retains on stack delete

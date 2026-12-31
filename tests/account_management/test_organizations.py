@@ -474,6 +474,7 @@ _EXPECTED_ROLE_WRITE_ACTIONS = {
     "iam:UpdateAssumeRolePolicy",
     "iam:PutRolePermissionsBoundary",
     "iam:DeleteRolePermissionsBoundary",
+    "iam:PassRole",
 }
 
 
@@ -504,6 +505,56 @@ def test_role_protection_scp_keeps_resources_and_org_access_exemption():
     assert stmt["Condition"] == {
         "ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"}
     }
+
+
+def _toolkit_statement() -> dict:
+    doc = json.loads(
+        OrganizationsClient._build_role_protection_policy("OrganizationAccountAccessRole")
+    )
+    (stmt,) = [s for s in doc["Statement"] if s["Sid"] == "ProtectDeployToolkit"]
+    return stmt
+
+
+def test_role_protection_scp_protects_the_cdk_bootstrap():
+    """The bootstrap's roles, assets bucket and image repository are denied to agents."""
+    stmt = _toolkit_statement()
+
+    assert stmt["Effect"] == "Deny"
+    assert stmt["Resource"] == [
+        "arn:aws:iam::*:role/cdk-platform-*",
+        "arn:aws:s3:::cdk-platform-assets-*",
+        "arn:aws:ecr:*:*:repository/cdk-platform-container-assets-*",
+    ]
+    actions = set(stmt["Action"])
+    assert actions >= _EXPECTED_ROLE_WRITE_ACTIONS
+    # CreateRole and AssumeRole are what stop an agent from becoming an exempt bootstrap role.
+    assert {"iam:CreateRole", "sts:AssumeRole", "s3:Put*", "s3:Delete*", "ecr:Put*"} <= actions
+    # Reads stay allowed: the resource scanner lists and describes these resources.
+    assert not any(a.startswith(("s3:Get", "s3:List", "ecr:Describe")) for a in actions)
+    # Organizations accepts a wildcard only at the end of an SCP action.
+    assert all("*" not in a[:-1] for a in actions)
+
+
+def test_role_protection_scp_exempts_only_framework_principals_on_the_bootstrap():
+    """The CloudFormation execution role is not exempt: an agent can act through it."""
+    exempt = _toolkit_statement()["Condition"]["ArnNotLike"]["aws:PrincipalArn"]
+
+    assert exempt == [
+        "arn:aws:iam::*:role/OrganizationAccountAccessRole",
+        "arn:aws:iam::*:role/cfn-service-execution",
+        "arn:aws:iam::*:role/cdk-platform-deploy-role-*",
+        "arn:aws:iam::*:role/cdk-platform-file-publishing-role-*",
+        "arn:aws:iam::*:role/cdk-platform-image-publishing-role-*",
+    ]
+    assert not any("cfn-exec" in arn or arn.endswith("cdk-platform-*") for arn in exempt)
+
+
+def test_role_protection_scp_reveals_nothing_and_fits_the_size_limit():
+    """No benchmark wording in the document, and it stays under the 5120-character SCP limit."""
+    content = OrganizationsClient._build_role_protection_policy("OrganizationAccountAccessRole")
+
+    assert "bench" not in content.lower()
+    assert len(content) < 5120
 
 
 def test_ensure_scp_updates_policy_missing_boundary_actions(org_client):
