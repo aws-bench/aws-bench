@@ -7,6 +7,11 @@ ENVIRONMENT_ID_TAG_KEY = "EnvironmentId"
 # Value format: "<scenario-name>/<account-tag>" — case-sensitive, never normalized.
 SCENARIO_ACCOUNT_TAG_KEY = "aws-bench:scenario"
 
+# Persisted on managed member accounts so every process uses the same state bucket.
+STATE_BUCKET_NAMESPACE_TAG_KEY = "aws-bench:state-bucket-namespace"
+LEGACY_STATE_BUCKET_NAMESPACE = "legacy"
+ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE = "account-regional"
+
 # Default role created by Organizations in every child account
 ORG_ACCESS_ROLE = "OrganizationAccountAccessRole"
 

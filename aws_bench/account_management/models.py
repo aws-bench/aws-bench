@@ -26,6 +26,7 @@ class ScenarioAccount(BaseModel):
     scenario_name: str
     account_tag: str
     status: str = "ACTIVE"
+    state_bucket_namespace: str | None = None
 
 
 class TestEnvironment(BaseModel):
@@ -42,6 +43,7 @@ class TestEnvironment(BaseModel):
     ou_id: str
     ou_name: str
     accounts: dict[str, dict[str, ScenarioAccount]] = Field(default_factory=dict)
+    state_bucket_namespace: str | None = None
 
     def to_scenario_account_mappings(self) -> dict[str, dict[str, str]]:
         """Return ``{scenario_name: {account_tag: account_id}}``."""

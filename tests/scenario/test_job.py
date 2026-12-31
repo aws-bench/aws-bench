@@ -114,7 +114,7 @@ def _fake_creds():
     return cp
 
 
-def _fake_account_manager(account_map: dict[str, str]):
+def _fake_account_manager(account_map: dict[str, str], state_bucket_namespace: str | None = None):
     """Account manager whose resolve_test_environment returns a real TestEnvironment.
 
     Each required (scenario, tag) gets one ACTIVE account; ``account_map`` is
@@ -145,6 +145,7 @@ def _fake_account_manager(account_map: dict[str, str]):
             ou_id="ou-1",
             ou_name=_ou_name,
             accounts=accounts,
+            state_bucket_namespace=state_bucket_namespace,
         )
 
     am.resolve_test_environment.side_effect = _bulk
@@ -216,6 +217,20 @@ def test_create_resolves_accounts_and_filters_scenarios(tmp_path):
     resolved = job.config.test_environment.to_scenario_account_mappings()
     assert sorted(resolved.keys()) == ["lambda-a", "lambda-b"]
     assert am.resolve_test_environment.call_count == 1
+
+
+def test_create_applies_persisted_state_bucket_namespace(tmp_path):
+    sdir = tmp_path / "scenarios"
+    sdir.mkdir()
+    _make_scenario(sdir, "lambda-a")
+
+    am = _fake_account_manager({"PRIMARY": "111"}, state_bucket_namespace="account-regional")
+    config = _make_job_config(tmp_path)
+
+    with patch("aws_bench.scenario.job.apply_persisted_state_bucket_namespace") as apply_namespace:
+        asyncio.run(ScenarioJob.create(config, _fake_creds(), account_manager=am))
+
+    apply_namespace.assert_called_once_with("account-regional")
 
 
 def test_create_does_not_mutate_operator_config(tmp_path):

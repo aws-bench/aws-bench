@@ -1475,6 +1475,35 @@ def test_account_creation_capped_at_3_concurrent(mocks, tmp_path, _stub_capture)
     assert len(summary.accounts) == 5
 
 
+def test_provisioning_persists_namespace_before_pre_setup_validation(
+    mocks, tmp_path, _stub_baseline_validation
+):
+    am, qm, cp = mocks
+    am.set_state_bucket_namespace = AsyncMock()
+
+    def assert_namespace_persisted(*args, **kwargs):
+        am.set_state_bucket_namespace.assert_awaited_once_with("111111111111", "account-regional")
+
+    _stub_baseline_validation.side_effect = assert_namespace_persisted
+    scenario = _make_scenario_with_quota(tmp_path / "sc", "sc")
+
+    summary = asyncio.run(
+        provision_scenarios(
+            [scenario],
+            "test-ou",
+            n_concurrent=1,
+            wait_for_quotas=False,
+            account_manager=am,
+            quota_manager=qm,
+            cred_provider=cp,
+            state_bucket_namespace="account-regional",
+        )
+    )
+
+    assert summary.all_succeeded
+    am.set_state_bucket_namespace.assert_awaited_once_with("111111111111", "account-regional")
+
+
 def test_account_creation_failures_dont_block_phase_2(mocks, tmp_path, _stub_capture):
     """Phase 2 should proceed with only the successfully created accounts."""
     am, qm, cp = mocks

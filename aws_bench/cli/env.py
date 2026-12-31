@@ -78,6 +78,12 @@ from aws_bench.resource_management.ccapi.models import MAX_WORKERS_ACCOUNT
 from aws_bench.resource_management.manager import list_account_stacks
 from aws_bench.resource_management.models import QuotaStatus
 from aws_bench.resource_management.quota_manager import QuotaManager
+from aws_bench.resource_management.snapshot.manager import (
+    STATE_BUCKET_NAMESPACE_ENV_VAR,
+    SnapshotManager,
+    StateBucketNamespace,
+    apply_persisted_state_bucket_namespace,
+)
 from aws_bench.resource_management.snapshot.models import SnapshotResult
 from aws_bench.scenario.events import ScenarioPhase
 from aws_bench.scenario.exceptions import InsufficientQuotaError
@@ -103,6 +109,14 @@ def _apply_debug(debug: bool) -> None:
     """Raise the console log level to DEBUG for ``--debug`` (run.log is always DEBUG)."""
     if debug:
         set_console_level(logging.DEBUG)
+
+
+def _apply_state_bucket_namespace(namespace: StateBucketNamespace) -> None:
+    """Apply the env-init namespace choice for SnapshotManager instances in this process."""
+    if namespace is StateBucketNamespace.AUTO:
+        os.environ.pop(STATE_BUCKET_NAMESPACE_ENV_VAR, None)
+    else:
+        os.environ[STATE_BUCKET_NAMESPACE_ENV_VAR] = namespace.value
 
 
 def _describe_org_account_quota(quota_manager: QuotaManager) -> str:
@@ -299,6 +313,20 @@ def init(
     registry_path: RegistryPathOption = None,
     include_scenarios: IncludeScenariosOption = None,
     exclude_scenarios: ExcludeScenariosOption = None,
+    state_bucket_namespace: Annotated[
+        StateBucketNamespace,
+        Option(
+            "--state-bucket-namespace",
+            envvar=STATE_BUCKET_NAMESPACE_ENV_VAR,
+            help=(
+                "State-bucket namespace selection. 'auto' reuses an owned legacy "
+                "bucket, then an existing account regional bucket, and creates an "
+                "account regional bucket for a new installation. Use 'account-regional' "
+                "only to initialize a new environment when the legacy name is occupied."
+            ),
+            rich_help_panel="Init Settings",
+        ),
+    ] = StateBucketNamespace.AUTO,
     n_concurrent: Annotated[
         int,
         Option(
@@ -354,6 +382,7 @@ def init(
 ) -> None:
     """Initialize the testing environment: provision accounts and submit quotas."""
     _apply_debug(debug)
+    _apply_state_bucket_namespace(state_bucket_namespace)
     dataset_cfg = _build_env_dataset_config(
         scenario_path,
         dataset,
@@ -380,7 +409,40 @@ def init(
     async def _run() -> ProvisioningSummary:
         preflight_aws_credentials(cred_provider, ou_name=ou_name)
         account_manager.init_organization(ou_name)
+
+        state_namespace: str | None = None
+        existing_account_ids: list[str] = []
+        if account_manager.is_preexisting is not True:
+            existing_environment = account_manager.resolve_test_environment(
+                ou_name,
+                allow_partial_state_bucket_namespace=True,
+            )
+            persisted = existing_environment.state_bucket_namespace
+            existing_account_ids = [
+                account.account_id
+                for accounts in existing_environment.accounts.values()
+                for account in accounts.values()
+                if account.state_bucket_namespace is None
+            ]
+            apply_persisted_state_bucket_namespace(persisted)
+            if (
+                persisted is not None
+                and state_bucket_namespace is StateBucketNamespace.ACCOUNT_REGIONAL
+                and persisted != state_bucket_namespace.value
+            ):
+                raise AccountResolutionError(
+                    f"Environment {ou_name!r} already uses state bucket namespace "
+                    f"{persisted!r}; refusing to switch it to {state_bucket_namespace.value!r}."
+                )
+            state_namespace = persisted or SnapshotManager().resolve_state_bucket_namespace(
+                cred_provider.get_management_session()
+            )
+        apply_persisted_state_bucket_namespace(state_namespace)
+
         scenarios = list((await dataset_cfg.get_scenarios()).values())
+        if state_namespace is not None:
+            for account_id in existing_account_ids:
+                await account_manager.set_state_bucket_namespace(account_id, state_namespace)
         # provision_scenarios captures each account's PRE_SETUP baseline as its
         # final step, so the summary already reflects snapshot outcomes.
         if quiet:
@@ -394,6 +456,7 @@ def init(
                 wait_for_quotas=wait_for_quotas,
                 quota_timeout=quota_timeout,
                 poll_interval=poll_interval,
+                state_bucket_namespace=state_namespace,
             )
         return await provision_scenarios_with_progress(
             scenarios,
@@ -405,6 +468,7 @@ def init(
             quota_timeout=quota_timeout,
             poll_interval=poll_interval,
             cred_provider=cred_provider,
+            state_bucket_namespace=state_namespace,
         )
 
     try:
