@@ -1212,19 +1212,20 @@ def test_check_new_resources_tolerates_unknown_operation_exception(mock_scanner_
 
 @mock_aws
 @patch("aws_bench.resource_management.verify.manager.make_scanner")
-def test_check_new_resources_tolerates_type_enumerable_in_another_region(mock_scanner_class):
-    """Cross-region: a failed baseline-empty type enumerable in another region is tolerated.
+def test_check_new_resources_fails_closed_even_if_type_enumerable_in_another_region(
+    mock_scanner_class,
+):
+    """Cross-region: a failed baseline-empty type enumerable in another region fails closed.
 
-    Regardless of its (auth-style) error code — it is region-available there, so it
-    cannot hold an orphan here.
+    A clean listing elsewhere proves only that the type exists somewhere; an orphan in
+    this region could still hide behind the failed listing.
     """
     from aws_bench.resource_management.ccapi.models import ScanResult
 
-    session = boto3.Session(region_name="us-west-1")
+    session = boto3.Session(region_name="us-west-2")
     mock_scanner = MagicMock()
-    # AccessDeniedException is NOT in the allow-list, so only cross-region can forgive it.
     mock_scanner.scan_resources.return_value = ScanResult(
-        detected={}, failed={"AWS::Rekognition::StreamProcessor": "AccessDeniedException"}
+        detected={}, failed={"AWS::SQS::Queue": "AccessDeniedException"}
     )
     mock_scanner_class.return_value = mock_scanner
 
@@ -1232,10 +1233,13 @@ def test_check_new_resources_tolerates_type_enumerable_in_another_region(mock_sc
     result = manager._check_new_resources(
         baseline_resource_ids={},
         baseline_failed={},
-        baseline_empty={"AWS::Rekognition::StreamProcessor"},
-        enumerable_elsewhere={"AWS::Rekognition::StreamProcessor"},
+        baseline_empty={"AWS::SQS::Queue"},
+        enumerable_elsewhere={"AWS::SQS::Queue"},
     )
-    assert result is None
+    assert result is not None
+    assert result.success is False
+    assert isinstance(result.details, dict)
+    assert result.details["unenumerable_types"] == ["AWS::SQS::Queue"]
 
 
 @mock_aws
@@ -1951,15 +1955,14 @@ def test_verify_account_multiregion_propagates_cancel(mock_snapshot_mgr_class):
 @mock_aws
 @patch("aws_bench.resource_management.verify.manager.make_scanner")
 @patch("aws_bench.resource_management.verify.manager.SnapshotManager")
-def test_verify_account_multiregion_forgives_type_enumerable_in_another_region(
+def test_verify_account_multiregion_fails_type_enumerable_only_in_another_region(
     mock_snapshot_mgr_class, _mock_make_scanner
 ):
-    """End-to-end: a type failing in one region but enumerable in another is forgiven.
+    """End-to-end: a type failing in one region but enumerable in another fails closed.
 
-    The whole account verify passes (cross-region corroboration). us-west-1 can't
-    enumerate Rekognition::StreamProcessor (AccessDenied — service unavailable there),
-    but us-east-1 enumerates it empty. The type is region-available
-    in us-east-1, so it cannot hold an orphan in us-west-1 → us-west-1 is forgiven.
+    us-west-1 can't enumerate Rekognition::StreamProcessor (AccessDenied), while
+    us-east-1 enumerates it empty. That does not prove the type is absent in us-west-1,
+    so an orphan could hide there and us-west-1 must fail.
     """
     from aws_bench.resource_management.ccapi.models import ScanResult
 
@@ -1993,10 +1996,10 @@ def test_verify_account_multiregion_forgives_type_enumerable_in_another_region(
         manager = VerifyManager(session)
         result = manager.verify_account_multiregion("test-env", "123456789012", "env-1")
 
-    assert result.success is True
+    assert result.success is False
     assert {r.region: r.success for r in result.region_results} == {
         "us-east-1": True,
-        "us-west-1": True,
+        "us-west-1": False,
     }
 
 

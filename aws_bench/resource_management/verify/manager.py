@@ -292,14 +292,9 @@ class VerifyManager:
                 (the multi-region path scans each region once, then reuses the result
                 here). When None, this method runs the scan itself.
             enumerable_elsewhere: Baseline types that a region in the same account
-                enumerated cleanly (detected or empty) this run. A type that enumerated
-                in some region is region-available there, so a failure to enumerate it
-                *here* is region-unavailability, not an orphan-hiding gap — it is
-                tolerated regardless of error code. (The multi-region path passes the
-                account-wide union, which includes this region; harmless, since a type
-                that failed here is not in this region's own enumerated set.) Cross-region
-                corroboration; None on the single-region / reset paths, where the
-                error-code allow-list applies.
+                enumerated cleanly (detected or empty) this run. Not used to tolerate a
+                failure here: a type enumerable elsewhere may still hold an orphan in
+                this region, so only the error-code allow-list tolerates a failed type.
 
         Returns:
             VerifyResult with failure if new resources found, None if clean
@@ -329,25 +324,21 @@ class VerifyManager:
         #
         # Exception: a type that cannot exist in this region at all (the service/type is
         # unavailable here) cannot hold an orphan, so it is tolerated rather than failing
-        # verify closed. A type is proven region-unavailable-here two ways:
-        #   1. Cross-region: it enumerated cleanly in ANOTHER region this run
-        #      (enumerable_elsewhere) — the strongest signal, independent of error code.
-        #   2. Error code: its failure matches a region/service-availability signal
-        #      (_REGION_UNAVAILABLE_SIGNALS) — the single-region backstop.
-        # A type un-enumerable in EVERY region (absent from enumerable_elsewhere) with a
-        # non-region-unavailable code still fails closed — preserving the fail-closed
-        # guarantee for a genuinely un-enumerable type that could hide a leak.
+        # verify closed. A type is proven region-unavailable-here only by its error code
+        # matching a region/service-availability signal (_REGION_UNAVAILABLE_SIGNALS).
+        # A clean listing in another region (enumerable_elsewhere) proves only that the
+        # type exists somewhere, not that it is absent here, so it never tolerates a
+        # failure on its own.
         #
         # Toleration is scoped to types that were EMPTY at baseline: a type that HAD
         # resources at setup must always fail closed when un-enumerable — we cannot confirm
         # those tracked resources are gone, whatever the error code. Only a type with
         # nothing to account for (in baseline_empty, not baseline_resource_ids) is tolerated.
-        elsewhere = enumerable_elsewhere or set()
         failed_baseline = {t: err for t, err in scan_result.failed.items() if t in baseline_types}
         tolerated = sorted(
             t
             for t, err in failed_baseline.items()
-            if t not in baseline_resource_ids and (t in elsewhere or _is_region_unavailable(err))
+            if t not in baseline_resource_ids and _is_region_unavailable(err)
         )
         tolerated_set = set(tolerated)
         unenumerable = sorted(t for t in failed_baseline if t not in tolerated_set)
@@ -369,6 +360,7 @@ class VerifyManager:
                 details={
                     "unenumerable_types": unenumerable,
                     "unenumerable_errors": unenumerable_errors,
+                    "tolerated_types": tolerated,
                 },
                 suggestion="Run 'aws-bench env cleanup' and 'aws-bench env setup' to reset",
             )
