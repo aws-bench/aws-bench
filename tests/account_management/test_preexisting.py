@@ -179,17 +179,21 @@ def test_initialize_reports_whether_it_created_the_file(tmp_path: Path):
     assert store.initialize() is False
 
 
-def test_mark_creates_an_absent_file_rather_than_losing_the_flag(tmp_path: Path):
-    """Adding a flag only narrows reuse, so an absent file starts from empty here."""
+def test_mark_fails_closed_on_an_absent_file(tmp_path: Path):
+    """Recreating a lost file would drop the flags it held and unblock those accounts."""
     store = PreexistingStateStore(tmp_path / "state.json")
+    store.initialize()
+    store.mark("222233334444")
+    (tmp_path / "state.json").unlink()
 
-    store.mark("111122223333")
+    with pytest.raises(ContaminationStateMissingError):
+        store.mark("111122223333")
 
-    assert store.contaminated() == {"111122223333"}
+    assert not (tmp_path / "state.json").exists()
 
 
 def test_clear_still_fails_closed_on_an_absent_file(tmp_path: Path):
-    """Unlike mark, clearing against an absent file would silently drop flags."""
+    """Clearing against an absent file would silently drop flags."""
     store = PreexistingStateStore(tmp_path / "state.json")
     with pytest.raises(ContaminationStateMissingError):
         store.clear("111122223333")
