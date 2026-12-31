@@ -102,12 +102,14 @@ def test_init_organization_does_not_enable_account_management(manager):
 # ── scenario-aware methods ──
 
 from aws_bench.account_management.constants import (  # noqa: E402
+    ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
     CONTAMINATED_TAG_KEY,
     CONTAMINATION_TAG_MAX_ATTEMPTS,
     REGION_OPT_IN_POLL_INTERVAL_SEC,
     REGION_OPT_IN_TIMEOUT_SEC,
     SCENARIO_ACCOUNT_TAG_KEY,
     SCENARIO_SHA_TAG_KEY,
+    STATE_BUCKET_NAMESPACE_TAG_KEY,
 )
 from aws_bench.account_management.exceptions import (  # noqa: E402
     AccountResolutionError,
@@ -420,6 +422,23 @@ def test_list_scenario_accounts_returns_only_tagged(manager):
     assert out[0].account_id == "111"
     assert out[0].scenario_name == "lambda-x"
     assert out[0].account_tag == "PRIMARY"
+
+
+def test_set_state_bucket_namespace_tags_managed_account(manager):
+    manager._org.tag_resource = AsyncMock()
+
+    asyncio.run(manager.set_state_bucket_namespace("111", ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE))
+
+    manager._org.tag_resource.assert_awaited_once_with(
+        "111",
+        STATE_BUCKET_NAMESPACE_TAG_KEY,
+        ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
+    )
+
+
+def test_set_state_bucket_namespace_rejects_invalid_value(manager):
+    with pytest.raises(ValueError, match="Invalid state bucket namespace"):
+        asyncio.run(manager.set_state_bucket_namespace("111", "unexpected"))
 
 
 # ── terminate_environment ──
