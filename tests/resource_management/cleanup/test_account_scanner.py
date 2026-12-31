@@ -636,6 +636,42 @@ def test_run_ignores_benign_per_lister_failures(tmp_path, caplog):
     assert "no orphaned resources found" in caplog.text
 
 
+def test_run_treats_failed_access_granting_lister_as_incomplete(tmp_path, caplog):
+    """A failed Lambda/IAM listing must NOT read as clean.
+
+    A global IAM type listed successfully by another region is not a failure.
+    """
+    import logging
+
+    scanner = AccountScanner(MagicMock())
+    mock_aggregate = RegionScanAggregate(
+        scan_result=ScanResult(
+            detected={},
+            failed={
+                "us-east-1/AWS::Lambda::Function": "ThrottlingException",
+                "us-east-1/AWS::IAM::User": "ThrottlingException",
+                "us-west-2/AWS::IAM::AccessKey": "ThrottlingException",
+                "us-east-1/AWS::IAM::AccessKey": "ThrottlingException",
+            },
+        ),
+        region_counts={"us-east-1": 0, "us-west-2": 0},
+    )
+    with (
+        patch.object(scanner, "_scan_all_regions", return_value=mock_aggregate),
+        patch("aws_bench.resource_management.cleanup.account_scanner.write_json"),
+        caplog.at_level(logging.INFO),
+    ):
+        result = scanner.run(tmp_path, ["us-east-1", "us-west-2"])
+
+    assert result.failed_regions == {
+        "us-east-1/AWS::Lambda::Function": "ThrottlingException",
+        "us-west-2/AWS::IAM::AccessKey": "ThrottlingException",
+        "us-east-1/AWS::IAM::AccessKey": "ThrottlingException",
+    }
+    assert "INCOMPLETE" in caplog.text
+    assert "no orphaned resources found" not in caplog.text
+
+
 def test_run_treats_sentinel_key_as_region_failure(tmp_path, caplog):
     """A ``_scan_error`` sentinel amidst benign per-lister failures IS a region failure.
 
