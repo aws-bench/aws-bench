@@ -399,8 +399,7 @@ class AwsBenchSingleStepTrial(SingleStepTrial):
         self, *, instruction: str, user: str | int | None = None, **kwargs
     ) -> None:
         """Substitute placeholders, then run the agent phase under scoped creds."""
-        if self._aws_placeholders:
-            instruction = substitute_placeholders(instruction, self._aws_placeholders)
+        instruction = substitute_placeholders(instruction, self._aws_placeholders)
 
         # Refuse agents without _extra_env: they would silently use host creds.
         if not hasattr(self.agent, "_extra_env"):
