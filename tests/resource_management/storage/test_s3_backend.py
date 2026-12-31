@@ -58,10 +58,30 @@ def test_init_idempotent_if_bucket_exists():
 
 
 @mock_aws
+def test_init_preserves_positional_prefix_and_region():
+    """The pre-existing positional prefix and region arguments keep their meaning."""
+    session = boto3.Session()
+    backend = S3StorageBackend(
+        session,
+        "test-bucket",
+        "custom-prefix/",
+        "us-west-2",
+        expected_bucket_owner=EXPECTED_BUCKET_OWNER,
+    )
+
+    backend.save("state.json", b"state", expected_etag=None)
+
+    s3 = session.client("s3", region_name="us-west-2")
+    response = s3.get_object(Bucket="test-bucket", Key="custom-prefix/state.json")
+    assert response["Body"].read() == b"state"
+    assert s3.get_bucket_location(Bucket="test-bucket")["LocationConstraint"] == "us-west-2"
+
+
+@mock_aws
 def test_init_configures_versioning():
     """Test init enables versioning on bucket."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Backend should be initialized
     assert backend is not None
@@ -76,7 +96,7 @@ def test_init_configures_versioning():
 def test_init_configures_encryption():
     """Test init enables encryption on bucket."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Backend should be initialized
     assert backend is not None
@@ -93,7 +113,7 @@ def test_init_configures_encryption():
 def test_init_configures_public_access_block():
     """Test init blocks public access on bucket."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Backend should be initialized
     assert backend is not None
@@ -121,7 +141,11 @@ def test_init_refuses_unverified_bucket_without_writes():
         return_value=s3,
     ):
         with pytest.raises(StorageError, match="Could not verify.*owns S3 bucket"):
-            S3StorageBackend(MagicMock(), "test-bucket", EXPECTED_BUCKET_OWNER)
+            S3StorageBackend(
+                MagicMock(),
+                "test-bucket",
+                expected_bucket_owner=EXPECTED_BUCKET_OWNER,
+            )
 
     s3.head_bucket.assert_called_once_with(
         Bucket="test-bucket",
@@ -151,7 +175,11 @@ def test_expected_owner_is_sent_with_every_state_bucket_operation():
         "aws_bench.resource_management.storage.s3_backend.build_client",
         return_value=s3,
     ):
-        backend = S3StorageBackend(MagicMock(), "test-bucket", EXPECTED_BUCKET_OWNER)
+        backend = S3StorageBackend(
+            MagicMock(),
+            "test-bucket",
+            expected_bucket_owner=EXPECTED_BUCKET_OWNER,
+        )
 
     backend.save("state.json", b"snapshot", expected_etag=None)
     backend.load("state.json")
@@ -186,8 +214,8 @@ def test_provisions_once_per_process_for_same_bucket():
     session = boto3.Session()
 
     with patch.object(S3StorageBackend, "_configure_bucket", autospec=True) as configure_spy:
-        S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
-        S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+        S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
+        S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     assert configure_spy.call_count == 1
 
@@ -207,9 +235,9 @@ def test_provision_cache_does_not_bypass_a_different_expected_owner():
         "aws_bench.resource_management.storage.s3_backend.build_client",
         return_value=s3,
     ):
-        S3StorageBackend(MagicMock(), "test-bucket", EXPECTED_BUCKET_OWNER)
+        S3StorageBackend(MagicMock(), "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
         with pytest.raises(StorageError, match="Could not verify.*owns S3 bucket"):
-            S3StorageBackend(MagicMock(), "test-bucket", "210987654321")
+            S3StorageBackend(MagicMock(), "test-bucket", expected_bucket_owner="210987654321")
 
     assert s3.head_bucket.call_count == 2
 
@@ -220,9 +248,9 @@ def test_provisions_each_distinct_bucket_once():
     session = boto3.Session()
 
     with patch.object(S3StorageBackend, "_configure_bucket", autospec=True) as configure_spy:
-        S3StorageBackend(session, "bucket-a", EXPECTED_BUCKET_OWNER)
-        S3StorageBackend(session, "bucket-a", EXPECTED_BUCKET_OWNER)
-        S3StorageBackend(session, "bucket-b", EXPECTED_BUCKET_OWNER)
+        S3StorageBackend(session, "bucket-a", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
+        S3StorageBackend(session, "bucket-a", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
+        S3StorageBackend(session, "bucket-b", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # bucket-a provisioned once (second construction skipped), bucket-b once.
     assert configure_spy.call_count == 2
@@ -258,7 +286,7 @@ def test_concurrent_construction_provisions_once(monkeypatch):
     def build():
         try:
             barrier.wait()  # release all threads at once
-            S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+            S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
         except Exception as exc:  # noqa: BLE001 — surface to the assertion
             errors.append(exc)
 
@@ -276,7 +304,7 @@ def test_concurrent_construction_provisions_once(monkeypatch):
 def test_save_initial_write_no_expected_etag():
     """Test save() with no expected_etag (initial write)."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Save initial data
     data = b"initial content"
@@ -297,7 +325,7 @@ def test_save_initial_write_no_expected_etag():
 def test_save_update_with_matching_etag():
     """Test save() with matching expected_etag (update)."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Initial write
     initial_data = b"initial content"
@@ -321,7 +349,7 @@ def test_save_update_with_matching_etag():
 def test_save_conflict_with_mismatched_etag():
     """Test save() raises StorageConflictError on ETag mismatch."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Initial write
     initial_data = b"initial content"
@@ -343,7 +371,7 @@ def test_save_conflict_with_mismatched_etag():
 def test_save_not_found_when_expected_etag_provided_but_key_missing():
     """Test save() raises StorageNotFoundError when expected_etag provided but key doesn't exist."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Try to save with expected_etag but key doesn't exist
     data = b"content"
@@ -359,7 +387,7 @@ def test_save_not_found_when_expected_etag_provided_but_key_missing():
 def test_load_existing_key():
     """Test load() returns data and etag for existing key."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Create object via save
     original_data = b"test content"
@@ -377,7 +405,7 @@ def test_load_existing_key():
 def test_load_non_existent_key():
     """Test load() raises StorageNotFoundError for missing key."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Try to load non-existent key
     with pytest.raises(StorageNotFoundError) as exc_info:
@@ -392,7 +420,7 @@ def test_load_non_existent_key():
 def test_round_trip_save_and_load():
     """Test round-trip: save then load preserves data."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Save data
     original_data = b"round trip test data"
@@ -425,7 +453,7 @@ def test_round_trip_save_and_load():
 def test_exists_returns_true_for_existing_key():
     """Test exists() returns True for existing key."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Create an object
     backend.save(key="existing-key", data=b"test data", expected_etag=None)
@@ -438,7 +466,7 @@ def test_exists_returns_true_for_existing_key():
 def test_exists_returns_false_for_non_existent_key():
     """Test exists() returns False for non-existent key."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Check non-existent key
     assert backend.exists(key="missing-key") is False
@@ -448,7 +476,7 @@ def test_exists_returns_false_for_non_existent_key():
 def test_delete_existing_key_succeeds():
     """Test delete() succeeds when deleting existing key."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Create an object
     backend.save(key="delete-me", data=b"test data", expected_etag=None)
@@ -464,7 +492,7 @@ def test_delete_existing_key_succeeds():
 def test_delete_non_existent_key_is_idempotent():
     """Test delete() is idempotent when key doesn't exist."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Delete non-existent key (should not raise)
     backend.delete(key="never-existed")
@@ -474,7 +502,7 @@ def test_delete_non_existent_key_is_idempotent():
 def test_delete_is_idempotent():
     """Test delete() is idempotent - calling twice works."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Create an object
     backend.save(key="delete-twice", data=b"test data", expected_etag=None)
@@ -488,7 +516,7 @@ def test_delete_is_idempotent():
 def test_list_keys_with_empty_prefix():
     """Test list_keys() with no matching objects."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # List keys with no objects
     keys = backend.list_keys(prefix="")
@@ -501,7 +529,7 @@ def test_list_keys_with_empty_prefix():
 def test_list_keys_with_multiple_objects():
     """Test list_keys() returns all matching keys."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Create multiple objects
     backend.save(key="dir1/file1.json", data=b"data1", expected_etag=None)
@@ -527,7 +555,7 @@ def test_list_keys_with_multiple_objects():
 def test_list_keys_handles_pagination():
     """Test list_keys() handles pagination automatically."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Create many objects (more than default page size)
     for i in range(15):
@@ -544,7 +572,7 @@ def test_list_keys_handles_pagination():
 def test_bulk_delete_all_successful():
     """Test bulk_delete() with all keys successfully deleted."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Create objects
     backend.save(key="bulk1.json", data=b"data1", expected_etag=None)
@@ -571,7 +599,7 @@ def test_bulk_delete_all_successful():
 def test_bulk_delete_mixed_existing_and_missing():
     """Test bulk_delete() with mix of existing and non-existent keys."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Create only some objects
     backend.save(key="exists1.json", data=b"data1", expected_etag=None)
@@ -592,7 +620,7 @@ def test_bulk_delete_mixed_existing_and_missing():
 def test_bulk_delete_empty_list():
     """Test bulk_delete() with empty list."""
     session = boto3.Session()
-    backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+    backend = S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
     # Bulk delete with empty list
     result = backend.bulk_delete(keys=[])
@@ -643,7 +671,11 @@ def test_put_versioning_retries_on_operation_aborted():
         return client
 
     with patch.object(session, "client", side_effect=patched_client):
-        backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+        backend = S3StorageBackend(
+            session,
+            "test-bucket",
+            expected_bucket_owner=EXPECTED_BUCKET_OWNER,
+        )
 
     assert backend is not None
     assert call_count == 2
@@ -673,7 +705,7 @@ def test_put_versioning_raises_after_retries_exhausted():
 
     with patch.object(session, "client", side_effect=patched_client):
         with pytest.raises(StorageError, match="Failed to configure S3 bucket"):
-            S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+            S3StorageBackend(session, "test-bucket", expected_bucket_owner=EXPECTED_BUCKET_OWNER)
 
 
 @mock_aws
@@ -707,7 +739,11 @@ def test_put_lifecycle_retries_on_operation_aborted():
         return client
 
     with patch.object(session, "client", side_effect=patched_client):
-        backend = S3StorageBackend(session, "test-bucket", EXPECTED_BUCKET_OWNER)
+        backend = S3StorageBackend(
+            session,
+            "test-bucket",
+            expected_bucket_owner=EXPECTED_BUCKET_OWNER,
+        )
 
     assert backend is not None
     assert call_count == 2
