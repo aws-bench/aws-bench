@@ -102,6 +102,62 @@ def test_resolve_rejects_inconsistent_state_bucket_namespaces(manager, namespace
         manager.resolve_test_environment("my-env")
 
 
+def test_resolve_allows_one_namespace_with_untagged_accounts_for_init(manager):
+    _wire(
+        manager,
+        [
+            {"Id": "111", "Email": "a@x.com", "Status": "ACTIVE"},
+            {"Id": "222", "Email": "b@x.com", "Status": "ACTIVE"},
+        ],
+        {
+            "111": {
+                SCENARIO_ACCOUNT_TAG_KEY: "lambda-a/PRIMARY",
+                STATE_BUCKET_NAMESPACE_TAG_KEY: ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
+            },
+            "222": {SCENARIO_ACCOUNT_TAG_KEY: "lambda-b/PRIMARY"},
+        },
+    )
+
+    with pytest.raises(AccountResolutionError, match="env init"):
+        manager.resolve_test_environment("my-env")
+
+    env = manager.resolve_test_environment(
+        "my-env",
+        allow_partial_state_bucket_namespace=True,
+    )
+
+    assert env.state_bucket_namespace == ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE
+    assert env.accounts["lambda-b"]["PRIMARY"].state_bucket_namespace is None
+
+
+def test_resolve_partial_mode_rejects_conflicting_concrete_namespaces(manager):
+    _wire(
+        manager,
+        [
+            {"Id": "111", "Email": "a@x.com", "Status": "ACTIVE"},
+            {"Id": "222", "Email": "b@x.com", "Status": "ACTIVE"},
+            {"Id": "333", "Email": "c@x.com", "Status": "ACTIVE"},
+        ],
+        {
+            "111": {
+                SCENARIO_ACCOUNT_TAG_KEY: "lambda-a/PRIMARY",
+                STATE_BUCKET_NAMESPACE_TAG_KEY: LEGACY_STATE_BUCKET_NAMESPACE,
+            },
+            "222": {
+                SCENARIO_ACCOUNT_TAG_KEY: "lambda-b/PRIMARY",
+                STATE_BUCKET_NAMESPACE_TAG_KEY: ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
+            },
+            "333": {SCENARIO_ACCOUNT_TAG_KEY: "lambda-c/PRIMARY"},
+        },
+    )
+
+    with pytest.raises(AccountResolutionError, match="disagree"):
+        manager.resolve_test_environment(
+            "my-env",
+            allow_partial_state_bucket_namespace=True,
+        )
+
+
 def test_resolve_rejects_invalid_state_bucket_namespace(manager):
     _wire(
         manager,
@@ -116,6 +172,11 @@ def test_resolve_rejects_invalid_state_bucket_namespace(manager):
 
     with pytest.raises(AccountResolutionError, match="Invalid.*unexpected"):
         manager.resolve_test_environment("my-env")
+    with pytest.raises(AccountResolutionError, match="Invalid.*unexpected"):
+        manager.resolve_test_environment(
+            "my-env",
+            allow_partial_state_bucket_namespace=True,
+        )
 
 
 def test_resolve_with_required_filters_to_named_scenarios(manager):

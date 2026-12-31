@@ -413,7 +413,10 @@ def init(
         state_namespace: str | None = None
         existing_account_ids: list[str] = []
         if account_manager.is_preexisting is not True:
-            existing_environment = account_manager.resolve_test_environment(ou_name)
+            existing_environment = account_manager.resolve_test_environment(
+                ou_name,
+                allow_partial_state_bucket_namespace=True,
+            )
             persisted = existing_environment.state_bucket_namespace
             existing_account_ids = [
                 account.account_id

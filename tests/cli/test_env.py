@@ -1159,6 +1159,37 @@ def test_init_persists_namespace_on_all_existing_environment_accounts(
         ("111", "account-regional"),
         ("222", "account-regional"),
     ]
+    account_manager.resolve_test_environment.assert_called_once_with(
+        "x",
+        allow_partial_state_bucket_namespace=True,
+    )
+
+
+def test_init_repairs_untagged_accounts_using_existing_namespace(runner, monkeypatch, tmp_path):
+    provision_mock = _mock_init_seams(monkeypatch)
+    account_manager = provision_mock.account_manager
+    tagged = MagicMock(account_id="111", state_bucket_namespace="account-regional")
+    untagged = MagicMock(account_id="222", state_bucket_namespace=None)
+    environment = account_manager.resolve_test_environment.return_value
+    environment.state_bucket_namespace = "account-regional"
+    environment.accounts = {
+        "already-tagged": {"PRIMARY": tagged},
+        "interrupted": {"PRIMARY": untagged},
+    }
+
+    result = runner.invoke(
+        app,
+        ["env", "init", "--env-name", "x", "--scenario-path", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    account_manager.resolve_test_environment.assert_called_once_with(
+        "x",
+        allow_partial_state_bucket_namespace=True,
+    )
+    account_manager.set_state_bucket_namespace.assert_awaited_once_with("222", "account-regional")
+    assert provision_mock.await_args is not None
+    assert provision_mock.await_args.kwargs["state_bucket_namespace"] == "account-regional"
 
 
 def test_init_applies_state_bucket_namespace_to_environment(monkeypatch):

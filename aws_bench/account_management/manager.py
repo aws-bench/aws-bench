@@ -162,8 +162,12 @@ class AccountManager:
         return out
 
     @staticmethod
-    def _resolve_state_bucket_namespace(accounts: list[ScenarioAccount]) -> str | None:
-        """Return one persisted namespace or fail on invalid/partial environment state."""
+    def _resolve_state_bucket_namespace(
+        accounts: list[ScenarioAccount],
+        *,
+        allow_partial: bool = False,
+    ) -> str | None:
+        """Return one persisted namespace, optionally repairing untagged accounts."""
         allowed = {LEGACY_STATE_BUCKET_NAMESPACE, ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE}
         values = {account.state_bucket_namespace for account in accounts}
         invalid = {value for value in values if value is not None and value not in allowed}
@@ -174,19 +178,28 @@ class AccountManager:
                 f"{LEGACY_STATE_BUCKET_NAMESPACE!r} or "
                 f"{ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE!r} before retrying."
             )
-        if len(values) > 1:
+        concrete = values - {None}
+        if len(concrete) > 1:
             rendered = sorted(value if value is not None else "<untagged>" for value in values)
             raise AccountResolutionError(
                 f"Accounts in the environment disagree on {STATE_BUCKET_NAMESPACE_TAG_KEY}: "
                 f"{rendered}. Set every managed account to the same namespace before retrying."
             )
-        return next(iter(values), None)
+        if None in values and concrete and not allow_partial:
+            rendered = sorted(value if value is not None else "<untagged>" for value in values)
+            raise AccountResolutionError(
+                f"Accounts in the environment disagree on {STATE_BUCKET_NAMESPACE_TAG_KEY}: "
+                f"{rendered}. Run 'aws-bench env init' to finish tagging every account."
+            )
+        return next(iter(concrete), None)
 
     def resolve_test_environment(
         self,
         ou_name: str,
         required_by_scenario: dict[str, set[str]] | None = None,
         statuses: frozenset[str] | None = frozenset({"ACTIVE"}),
+        *,
+        allow_partial_state_bucket_namespace: bool = False,
     ) -> TestEnvironment:
         """Resolve the OU into a ``TestEnvironment`` with its scenario accounts.
 
@@ -196,6 +209,9 @@ class AccountManager:
         every status. When ``required_by_scenario`` is given
         (``{scenario_name: {tag}}``), keeps only those scenarios' accounts and
         requires each named scenario to have an account for each required tag.
+        ``allow_partial_state_bucket_namespace`` lets ``env init`` resume an
+        interrupted tagging pass when every concrete namespace agrees; other
+        callers remain strict.
 
         Raises:
             AccountResolutionError: A required scenario has no account, or is
@@ -220,7 +236,10 @@ class AccountManager:
             ),
             key=lambda a: (a.scenario_name, a.account_tag),
         )
-        state_bucket_namespace = self._resolve_state_bucket_namespace(all_accounts)
+        state_bucket_namespace = self._resolve_state_bucket_namespace(
+            all_accounts,
+            allow_partial=allow_partial_state_bucket_namespace,
+        )
         by_scenario: dict[str, dict[str, ScenarioAccount]] = {}
         for account in all_accounts:
             tag_map = by_scenario.setdefault(account.scenario_name, {})
