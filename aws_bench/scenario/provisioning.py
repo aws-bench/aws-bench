@@ -57,7 +57,10 @@ from aws_bench.resource_management.quota_manager import (
     QuotaManager,
 )
 from aws_bench.resource_management.scanner import _FASTSCAN_LAMBDA, scan_method
-from aws_bench.resource_management.snapshot.manager import SnapshotManager
+from aws_bench.resource_management.snapshot.manager import (
+    SnapshotManager,
+    apply_persisted_state_bucket_namespace,
+)
 from aws_bench.resource_management.snapshot.models import SnapshotResult
 from aws_bench.scenario.config import QuotaIncrease, ScenarioManifest
 from aws_bench.scenario.exceptions import (
@@ -216,6 +219,7 @@ async def provision_scenarios(
     account_manager: AccountManager | None = None,
     quota_manager: QuotaManager | None = None,
     cred_provider: CredentialProvider | None = None,
+    state_bucket_namespace: str | None = None,
     on_event: HookCallback | None = None,
 ) -> ProvisioningSummary:
     """Provision accounts and submit quota increases for ``scenarios``.
@@ -249,6 +253,7 @@ async def provision_scenarios(
     creds = cred_provider or CredentialProvider.get()
     am = account_manager or AccountManager()
     qm = quota_manager or QuotaManager(creds)
+    apply_persisted_state_bucket_namespace(state_bucket_namespace)
 
     # Only deploy when the Lambda backend is selected. A deploy failure halts provisioning
     # rather than proceeding to a scan that will fail later.
@@ -264,6 +269,7 @@ async def provision_scenarios(
         creds,
         ou_name,
         n_concurrent=n_concurrent,
+        state_bucket_namespace=state_bucket_namespace,
         on_event=on_event,
     )
     _log_summary(out.accounts)
@@ -454,6 +460,7 @@ async def _provision_all(
     ou_name: str,
     *,
     n_concurrent: int,
+    state_bucket_namespace: str | None,
     on_event: HookCallback | None,
 ) -> list[ProvisionedAccount]:
     """Provision every (scenario, account_tag) pair in two phases.
@@ -501,6 +508,7 @@ async def _provision_all(
                     cred_provider,
                     scenario,
                     result,
+                    state_bucket_namespace,
                     on_event,
                 )
 
@@ -644,6 +652,7 @@ async def _provision_account_lifecycle(
     cred_provider: CredentialProvider,
     scenario: ScenarioManifest,
     result: ProvisionedAccount,
+    state_bucket_namespace: str | None,
     on_event: HookCallback | None,
 ) -> ProvisionedAccount:
     """Phase 2: region SCP, role wait, region enablement, quotas, baseline capture.
@@ -666,6 +675,13 @@ async def _provision_account_lifecycle(
         return result
 
     try:
+        if state_bucket_namespace is not None:
+            try:
+                await account_manager.set_state_bucket_namespace(account_id, state_bucket_namespace)
+                apply_persisted_state_bucket_namespace(state_bucket_namespace)
+            except Exception as exc:  # noqa: BLE001
+                return fail("State bucket namespace persistence", exc)
+
         # Both run before the quota and snapshot steps, which act inside the declared regions.
         try:
             await asyncio.to_thread(

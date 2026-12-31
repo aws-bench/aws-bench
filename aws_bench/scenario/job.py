@@ -35,6 +35,7 @@ from aws_bench.resource_management.models import (
     QuotaStatus,
 )
 from aws_bench.resource_management.quota_manager import QuotaManager
+from aws_bench.resource_management.snapshot.manager import apply_persisted_state_bucket_namespace
 from aws_bench.scenario.events import ScenarioEvent, ScenarioPhase
 from aws_bench.scenario.exceptions import (
     InsufficientQuotaError,
@@ -144,6 +145,7 @@ class ScenarioJob:
             s.name: set(s.manifest.scenario.account_tags) for s in scenarios.values()
         }
         test_environment = am.resolve_test_environment(config.ou_name, required_by_scenario)
+        apply_persisted_state_bucket_namespace(test_environment.state_bucket_namespace)
 
         await cls._check_quota_sufficiency_with_retry(
             list(scenarios.values()),

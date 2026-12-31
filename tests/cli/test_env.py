@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import signal
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,7 +19,7 @@ from aws_bench.account_management.models import (
     ScenarioAccount,
 )
 from aws_bench.cli.display import display_cleanup_results
-from aws_bench.cli.env import _describe_org_account_quota
+from aws_bench.cli.env import _apply_state_bucket_namespace, _describe_org_account_quota
 from aws_bench.cli.main import _handle_shutdown, app
 from aws_bench.cli.preflight import PreflightError
 from aws_bench.resource_management.cleanup.models import (
@@ -28,6 +29,10 @@ from aws_bench.resource_management.cleanup.models import (
 )
 from aws_bench.resource_management.models import QuotaIncreaseResult, QuotaStatus
 from aws_bench.resource_management.reset.models import ResetResult
+from aws_bench.resource_management.snapshot.manager import (
+    STATE_BUCKET_NAMESPACE_ENV_VAR,
+    StateBucketNamespace,
+)
 from aws_bench.resource_management.snapshot.models import SnapshotResult
 from aws_bench.resource_management.verify.models import (
     AccountVerifyResult,
@@ -1069,9 +1074,18 @@ def _mock_init_seams(
 
     # init_organization bootstraps the OU before provisioning; stub it so tests
     # don't hit boto3. Baseline capture lives inside the mocked provision_scenarios.
+    account_manager = MagicMock(init_organization=MagicMock())
+    account_manager.is_preexisting = False
+    account_manager.set_state_bucket_namespace = AsyncMock()
+    account_manager.resolve_test_environment.return_value.state_bucket_namespace = None
+    account_manager.resolve_test_environment.return_value.accounts = {}
     monkeypatch.setattr(
         "aws_bench.cli.env.AccountManager",
-        lambda *a, **kw: MagicMock(init_organization=MagicMock()),
+        lambda *a, **kw: account_manager,
+    )
+    monkeypatch.setattr(
+        "aws_bench.cli.env.SnapshotManager.resolve_state_bucket_namespace",
+        lambda self, session: "account-regional",
     )
 
     # dataset_cfg.get_scenarios returns a non-empty map so init gets past the
@@ -1106,6 +1120,7 @@ def _mock_init_seams(
         "aws_bench.cli.env.provision_scenarios",
         provision_mock,
     )
+    provision_mock.account_manager = account_manager
     return provision_mock
 
 
@@ -1118,6 +1133,152 @@ def test_init_succeeds_with_scenario_path(runner, monkeypatch, tmp_path):
     )
     assert result.exit_code == 0
     provision_mock.assert_awaited_once()
+    assert provision_mock.await_args is not None
+    assert provision_mock.await_args.kwargs["state_bucket_namespace"] == "account-regional"
+
+
+def test_init_persists_namespace_on_all_existing_environment_accounts(
+    runner, monkeypatch, tmp_path
+):
+    provision_mock = _mock_init_seams(monkeypatch)
+    account_manager = provision_mock.account_manager
+    first = MagicMock(account_id="111", state_bucket_namespace=None)
+    second = MagicMock(account_id="222", state_bucket_namespace=None)
+    account_manager.resolve_test_environment.return_value.accounts = {
+        "selected": {"PRIMARY": first},
+        "not-selected": {"PRIMARY": second},
+    }
+
+    result = runner.invoke(
+        app,
+        ["env", "init", "--env-name", "x", "--scenario-path", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    assert [call.args for call in account_manager.set_state_bucket_namespace.await_args_list] == [
+        ("111", "account-regional"),
+        ("222", "account-regional"),
+    ]
+    account_manager.resolve_test_environment.assert_called_once_with(
+        "x",
+        allow_partial_state_bucket_namespace=True,
+    )
+
+
+def test_init_repairs_untagged_accounts_using_existing_namespace(runner, monkeypatch, tmp_path):
+    provision_mock = _mock_init_seams(monkeypatch)
+    account_manager = provision_mock.account_manager
+    tagged = MagicMock(account_id="111", state_bucket_namespace="account-regional")
+    untagged = MagicMock(account_id="222", state_bucket_namespace=None)
+    environment = account_manager.resolve_test_environment.return_value
+    environment.state_bucket_namespace = "account-regional"
+    environment.accounts = {
+        "already-tagged": {"PRIMARY": tagged},
+        "interrupted": {"PRIMARY": untagged},
+    }
+
+    result = runner.invoke(
+        app,
+        ["env", "init", "--env-name", "x", "--scenario-path", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    account_manager.resolve_test_environment.assert_called_once_with(
+        "x",
+        allow_partial_state_bucket_namespace=True,
+    )
+    account_manager.set_state_bucket_namespace.assert_awaited_once_with("222", "account-regional")
+    assert provision_mock.await_args is not None
+    assert provision_mock.await_args.kwargs["state_bucket_namespace"] == "account-regional"
+
+
+def test_init_applies_state_bucket_namespace_to_environment(monkeypatch):
+    """CLI namespace choices set or clear the process override deterministically."""
+    _apply_state_bucket_namespace(StateBucketNamespace.ACCOUNT_REGIONAL)
+    assert os.environ[STATE_BUCKET_NAMESPACE_ENV_VAR] == "account-regional"
+
+    _apply_state_bucket_namespace(StateBucketNamespace.AUTO)
+    assert STATE_BUCKET_NAMESPACE_ENV_VAR not in os.environ
+
+
+def test_init_applies_explicit_account_regional_namespace(runner, monkeypatch, tmp_path):
+    """The recovery option reaches SnapshotManager before provisioning starts."""
+    _mock_init_seams(monkeypatch)
+    with patch("aws_bench.cli.env._apply_state_bucket_namespace") as apply_namespace:
+        result = runner.invoke(
+            app,
+            [
+                "env",
+                "init",
+                "--env-name",
+                "x",
+                "--scenario-path",
+                str(tmp_path),
+                "--state-bucket-namespace",
+                "account-regional",
+            ],
+        )
+
+    assert result.exit_code == 0
+    apply_namespace.assert_called_once_with(StateBucketNamespace.ACCOUNT_REGIONAL)
+
+
+def test_init_reads_account_regional_namespace_from_environment(runner, monkeypatch, tmp_path):
+    """Automation can select recovery through the documented environment variable."""
+    _mock_init_seams(monkeypatch)
+    with patch("aws_bench.cli.env._apply_state_bucket_namespace") as apply_namespace:
+        result = runner.invoke(
+            app,
+            ["env", "init", "--env-name", "x", "--scenario-path", str(tmp_path)],
+            env={STATE_BUCKET_NAMESPACE_ENV_VAR: "account-regional"},
+        )
+
+    assert result.exit_code == 0
+    apply_namespace.assert_called_once_with(StateBucketNamespace.ACCOUNT_REGIONAL)
+
+
+def test_init_cli_namespace_overrides_environment(runner, monkeypatch, tmp_path):
+    """An explicit CLI choice takes precedence over the automation environment variable."""
+    _mock_init_seams(monkeypatch)
+    with patch("aws_bench.cli.env._apply_state_bucket_namespace") as apply_namespace:
+        result = runner.invoke(
+            app,
+            [
+                "env",
+                "init",
+                "--env-name",
+                "x",
+                "--scenario-path",
+                str(tmp_path),
+                "--state-bucket-namespace",
+                "auto",
+            ],
+            env={STATE_BUCKET_NAMESPACE_ENV_VAR: "account-regional"},
+        )
+
+    assert result.exit_code == 0
+    apply_namespace.assert_called_once_with(StateBucketNamespace.AUTO)
+
+
+def test_init_rejects_invalid_state_bucket_namespace(runner, monkeypatch, tmp_path):
+    """Typer rejects unsupported namespace choices before provisioning."""
+    _mock_init_seams(monkeypatch)
+    result = runner.invoke(
+        app,
+        [
+            "env",
+            "init",
+            "--env-name",
+            "x",
+            "--scenario-path",
+            str(tmp_path),
+            "--state-bucket-namespace",
+            "invalid",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "invalid value" in _combined_output(result).lower()
 
 
 def test_init_passes_n_concurrent_through(runner, monkeypatch, tmp_path):

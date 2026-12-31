@@ -5,6 +5,10 @@ from pathlib import Path
 import pytest
 import tenacity
 
+from aws_bench.resource_management.snapshot.manager import (
+    STATE_BUCKET_NAMESPACE_ENV_VAR,
+    apply_persisted_state_bucket_namespace,
+)
 from aws_bench.utils.retry import retrying_git_fetch
 
 
@@ -47,6 +51,15 @@ def _isolate_ledger(tmp_path, monkeypatch):
     ``~/.aws-bench/logs/``. Point it at the per-test tmp dir.
     """
     monkeypatch.setattr("aws_bench.logging.ledger.LOGS_DIR", tmp_path / "logs")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_state_bucket_namespace(monkeypatch):
+    """Prevent process and environment namespace choices from leaking across tests."""
+    monkeypatch.delenv(STATE_BUCKET_NAMESPACE_ENV_VAR, raising=False)
+    apply_persisted_state_bucket_namespace(None)
+    yield
+    apply_persisted_state_bucket_namespace(None)
 
 
 @pytest.fixture(autouse=True)
