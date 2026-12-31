@@ -65,6 +65,16 @@ def test_check_deletable_skips_service_linked_role():
     )
 
 
+def test_check_deletable_does_not_skip_unreserved_service_role_prefix():
+    resource = Resource(type="AWS::IAM::Role", identifier="AWSServiceRoleUserCreated")
+    assert (
+        Deleter(MagicMock(), resource_exists_fn=lambda r: True)._check_deletable(
+            resource, lambda r: True
+        )
+        is resource
+    )
+
+
 def test_check_deletable_skips_organization_account_access_role():
     """Skip OrganizationAccountAccessRole — deleting it severs cross-account access."""
     resource = Resource(type="AWS::IAM::Role", identifier="OrganizationAccountAccessRole")
