@@ -45,7 +45,9 @@ EXISTENCE_CHECK_CLIENT_CONFIG = Config(
 EXISTENCE_CHECK_MAX_ATTEMPTS = 3
 
 CUSTOM_RESOURCE_PREFIX = "Custom::"
-SERVICE_ROLE_PREFIX = "AWSServiceRole"
+# IAM reserves this prefix for service-linked roles. The shorter
+# "AWSServiceRole" prefix remains available to ordinary customer-created roles.
+SERVICE_ROLE_PREFIX = "AWSServiceRoleFor"
 
 # Roles that must never be deleted, even if absent from the baseline snapshot.
 # OrganizationAccountAccessRole is the role the management account uses to
