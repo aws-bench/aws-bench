@@ -28,6 +28,7 @@ from aws_bench.dataset.exceptions import ScenarioReferenceError
 from aws_bench.dataset.task_config import AwsBenchTask
 from aws_bench.logging.logger import build_console_handler, get_logger
 from aws_bench.resource_management.export_collector import collect_account_exports
+from aws_bench.resource_management.snapshot.manager import apply_persisted_state_bucket_namespace
 from aws_bench.task.queue import AwsBenchTrialQueue
 from aws_bench.task.trial_config import AwsBenchTrialConfig
 from aws_bench.utils.retry import retrying_git_fetch
@@ -171,6 +172,7 @@ class AwsBenchJob(Job):
             config.env_name,
             {s.name: set(s.manifest.scenario.account_tags) for s in run_scenarios},
         )
+        apply_persisted_state_bucket_namespace(test_env.state_bucket_namespace)
         config.test_environment = test_env  # part of the resume identity
 
         targets: dict[str, set[str]] = {}

@@ -68,6 +68,7 @@ class S3StorageBackend:
         region: str = DEFAULT_REGION,
         *,
         expected_bucket_owner: str,
+        bucket_namespace: str | None = None,
     ):
         """Initialize S3 backend with auto-create.
 
@@ -77,6 +78,7 @@ class S3StorageBackend:
             prefix: Key prefix for all operations
             region: Region to create bucket (default: us-east-1)
             expected_bucket_owner: Management account ID that must own the bucket
+            bucket_namespace: S3 namespace for bucket creation, or None for legacy global
 
         Raises:
             StorageError: If bucket ownership cannot be verified, or creation fails
@@ -92,6 +94,7 @@ class S3StorageBackend:
         self._expected_bucket_owner = expected_bucket_owner
         self._prefix = prefix
         self._region = region
+        self._bucket_namespace = bucket_namespace
 
         logger.debug(f"Initializing S3 backend: bucket={bucket_name}, region={region}")
         self._ensure_bucket_exists()
@@ -150,15 +153,14 @@ class S3StorageBackend:
         try:
             logger.info(f"Creating S3 bucket: {self._bucket} in {self._region}")
 
-            # Create bucket (region-specific API)
-            if self._region == DEFAULT_REGION:
-                # us-east-1 doesn't accept LocationConstraint
-                self._s3.create_bucket(Bucket=self._bucket)
-            else:
-                self._s3.create_bucket(
-                    Bucket=self._bucket,
-                    CreateBucketConfiguration={"LocationConstraint": self._region},
-                )
+            # Create bucket (region-specific API). Account regional buckets require
+            # the namespace header in addition to their reserved name suffix.
+            create_kwargs: dict[str, object] = {"Bucket": self._bucket}
+            if self._bucket_namespace is not None:
+                create_kwargs["BucketNamespace"] = self._bucket_namespace
+            if self._region != DEFAULT_REGION:
+                create_kwargs["CreateBucketConfiguration"] = {"LocationConstraint": self._region}
+            self._s3.create_bucket(**create_kwargs)
 
             logger.info(f"Created S3 bucket '{self._bucket}'")
 

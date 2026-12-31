@@ -621,7 +621,7 @@ timeout_sec = 60.0
     return scenario_dir
 
 
-def _stub_create_aws_seams(mocker):
+def _stub_create_aws_seams(mocker, *, state_bucket_namespace: str | None = None):
     """Stub the AWS-facing seams of ``AwsBenchJob.create`` (no AWS, no Docker).
 
     Mirrors the seam set the create-exercising integration harness patches:
@@ -656,6 +656,7 @@ def _stub_create_aws_seams(mocker):
             ou_id="ou-1",
             ou_name=ou_name,
             accounts=accounts,
+            state_bucket_namespace=state_bucket_namespace,
         )
 
     account_manager_instance = MagicMock()
@@ -704,6 +705,29 @@ async def test_create_retains_run_scenarios_and_skips_verify(tmp_path, mocker):
 
     assert [s.name for s in job.run_scenarios] == ["ec2-small"]
     verify_spy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_applies_persisted_state_bucket_namespace(tmp_path, mocker):
+    from aws_bench.cli.job_config import AwsBenchJobConfig
+    from aws_bench.dataset.config import AwsBenchDatasetConfig
+
+    _stub_create_aws_seams(mocker, state_bucket_namespace="account-regional")
+    apply_namespace = mocker.patch("aws_bench.task.job.apply_persisted_state_bucket_namespace")
+    tasks_root = tmp_path / "tasks"
+    _make_task_dir(tasks_root / "t1", task_name="aws-bench/t1", scenario_id="ec2-small")
+    scenario_root = tmp_path / "scenarios"
+    _make_scenario_dir(scenario_root / "ec2-small", "ec2-small")
+    config = AwsBenchJobConfig(
+        env_name="awsbench-ou",
+        jobs_dir=tmp_path / "jobs",
+        job_name="run-0",
+        dataset=AwsBenchDatasetConfig(path=tasks_root, scenarios_path=scenario_root),
+    )
+
+    await AwsBenchJob.create(config)
+
+    apply_namespace.assert_called_once_with("account-regional")
 
 
 @pytest.mark.asyncio

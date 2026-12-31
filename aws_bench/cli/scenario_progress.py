@@ -25,6 +25,7 @@ from rich.progress import (
 from aws_bench.account_management.manager import AccountManager
 from aws_bench.resource_management.manager import ResourceManager
 from aws_bench.resource_management.quota_manager import QuotaManager
+from aws_bench.resource_management.snapshot.manager import apply_persisted_state_bucket_namespace
 from aws_bench.resource_management.snapshot.models import (
     SnapshotContext,
     SnapshotResult,
@@ -58,6 +59,7 @@ async def provision_scenarios_with_progress(
     poll_interval: int,
     cred_provider: CredentialProvider,
     quota_manager: QuotaManager,
+    state_bucket_namespace: str | None = None,
 ) -> ProvisioningSummary:
     """Run ``provision_scenarios`` with a rich progress display."""
     n_total = sum(len(sc.manifest.scenario.account_tags) for sc in scenarios)
@@ -88,6 +90,7 @@ async def provision_scenarios_with_progress(
             account_manager=account_manager,
             quota_manager=quota_manager,
             cred_provider=cred_provider,
+            state_bucket_namespace=state_bucket_namespace,
             on_event=on_event,
         )
 
@@ -274,6 +277,7 @@ async def snapshot_env_with_progress(
         scenario.name: set(scenario.manifest.scenario.account_tags) for scenario in scenarios
     }
     test_environment = AccountManager().resolve_test_environment(ou_name, required_by_scenario)
+    apply_persisted_state_bucket_namespace(test_environment.state_bucket_namespace)
 
     overall = Progress(
         SpinnerColumn(),
