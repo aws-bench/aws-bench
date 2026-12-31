@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from concurrent.futures import as_completed
+from contextvars import ContextVar
 from dataclasses import asdict
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -17,7 +18,11 @@ import boto3
 import tenacity
 from botocore.exceptions import BotoCoreError, ClientError
 
-from aws_bench.account_management.constants import ORG_ACCESS_ROLE
+from aws_bench.account_management.constants import (
+    ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
+    LEGACY_STATE_BUCKET_NAMESPACE,
+    ORG_ACCESS_ROLE,
+)
 from aws_bench.account_management.preexisting import active_account_config
 from aws_bench.constants import STATE_DIR
 from aws_bench.logging.logger import get_logger, log_context
@@ -64,7 +69,21 @@ logger = get_logger(__name__)
 
 STATE_BUCKET_PREFIX = "awsbench-state-"
 STATE_BUCKET_NAMESPACE_ENV_VAR = "AWS_BENCH_STATE_BUCKET_NAMESPACE"
-ACCOUNT_REGIONAL_NAMESPACE = "account-regional"
+ACCOUNT_REGIONAL_NAMESPACE = ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE
+_STATE_BUCKET_NAMESPACE_CONTEXT: ContextVar[str | None] = ContextVar(
+    "state_bucket_namespace", default=None
+)
+
+
+def apply_persisted_state_bucket_namespace(namespace: str | None) -> None:
+    """Set the concrete namespace selected for this environment and process."""
+    if namespace not in {
+        None,
+        LEGACY_STATE_BUCKET_NAMESPACE,
+        ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
+    }:
+        raise StorageError(f"Invalid persisted state bucket namespace: {namespace}")
+    _STATE_BUCKET_NAMESPACE_CONTEXT.set(namespace)
 
 
 class StateBucketNamespace(StrEnum):
@@ -149,6 +168,25 @@ class SnapshotManager:
         s3 = build_client(session, "s3", region_name=DEFAULT_REGION)
         regional_bucket = f"{STATE_BUCKET_PREFIX}{account_id}-{DEFAULT_REGION}-an"
         legacy_bucket = f"{STATE_BUCKET_PREFIX}{account_id}"
+        persisted = _STATE_BUCKET_NAMESPACE_CONTEXT.get()
+
+        if persisted == ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE:
+            regional = self._probe_owned_bucket(s3, regional_bucket, account_id)
+            if regional is BucketProbeStatus.FORBIDDEN:
+                raise self._regional_bucket_forbidden(regional_bucket, account_id)
+            return regional_bucket, ACCOUNT_REGIONAL_NAMESPACE
+
+        if persisted == LEGACY_STATE_BUCKET_NAMESPACE:
+            legacy = self._probe_owned_bucket(s3, legacy_bucket, account_id)
+            if legacy is BucketProbeStatus.EXISTS:
+                return legacy_bucket, None
+            if legacy is BucketProbeStatus.FORBIDDEN:
+                raise self._legacy_bucket_forbidden(legacy_bucket, account_id)
+            raise StorageError(
+                f"Environment state is pinned to legacy bucket '{legacy_bucket}', but the "
+                "bucket does not exist. Restore the bucket before continuing."
+            )
+
         requested = self._requested_state_bucket_namespace()
 
         if requested is StateBucketNamespace.ACCOUNT_REGIONAL:
@@ -172,6 +210,17 @@ class SnapshotManager:
             raise self._legacy_bucket_forbidden(legacy_bucket, account_id)
 
         return regional_bucket, ACCOUNT_REGIONAL_NAMESPACE
+
+    def resolve_state_bucket_namespace(self, session: boto3.Session) -> str:
+        """Resolve the concrete namespace to persist before the first snapshot."""
+        sts = build_client(session, "sts")
+        account_id = sts.get_caller_identity()["Account"]
+        _bucket, namespace = self._select_s3_bucket(session, account_id)
+        return (
+            ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE
+            if namespace == ACCOUNT_REGIONAL_NAMESPACE
+            else LEGACY_STATE_BUCKET_NAMESPACE
+        )
 
     @property
     def _storage(self) -> SnapshotStorage:

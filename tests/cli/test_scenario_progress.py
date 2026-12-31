@@ -252,7 +252,8 @@ async def test_snapshot_env_with_progress_scopes_each_scenario_to_declared_regio
         accounts={
             "scenario-a": {"PRIMARY": _scenario_account("111111111111", "scenario-a")},
             "scenario-b": {"PRIMARY": _scenario_account("222222222222", "scenario-b")},
-        }
+        },
+        state_bucket_namespace="account-regional",
     )
 
     def _snap_side(contexts):

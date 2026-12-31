@@ -1074,9 +1074,16 @@ def _mock_init_seams(
 
     # init_organization bootstraps the OU before provisioning; stub it so tests
     # don't hit boto3. Baseline capture lives inside the mocked provision_scenarios.
+    account_manager = MagicMock(init_organization=MagicMock())
+    account_manager.is_preexisting = False
+    account_manager.resolve_test_environment.return_value.state_bucket_namespace = None
     monkeypatch.setattr(
         "aws_bench.cli.env.AccountManager",
-        lambda *a, **kw: MagicMock(init_organization=MagicMock()),
+        lambda *a, **kw: account_manager,
+    )
+    monkeypatch.setattr(
+        "aws_bench.cli.env.SnapshotManager.resolve_state_bucket_namespace",
+        lambda self, session: "account-regional",
     )
 
     # dataset_cfg.get_scenarios returns a non-empty map so init gets past the
@@ -1123,6 +1130,8 @@ def test_init_succeeds_with_scenario_path(runner, monkeypatch, tmp_path):
     )
     assert result.exit_code == 0
     provision_mock.assert_awaited_once()
+    assert provision_mock.await_args is not None
+    assert provision_mock.await_args.kwargs["state_bucket_namespace"] == "account-regional"
 
 
 def test_init_applies_state_bucket_namespace_to_environment(monkeypatch):

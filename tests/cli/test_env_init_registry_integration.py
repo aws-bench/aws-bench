@@ -103,6 +103,10 @@ def stub_env_deps(mocker, fake_registry):
     )
 
     account_manager_instance = MagicMock()
+    account_manager_instance.is_preexisting = False
+    account_manager_instance.resolve_test_environment.return_value.state_bucket_namespace = (
+        "account-regional"
+    )
     ns.account_manager_cls = mocker.patch(
         "aws_bench.cli.env.AccountManager",
         return_value=account_manager_instance,

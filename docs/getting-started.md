@@ -162,7 +162,7 @@ uv run aws-bench env init \
   --state-bucket-namespace account-regional
 ```
 
-Automation can set `AWS_BENCH_STATE_BUCKET_NAMESPACE=account-regional` instead; the CLI option takes precedence. After the account regional bucket is created, later commands discover and reuse it automatically, so the option does not need to be repeated.
+Automation can set `AWS_BENCH_STATE_BUCKET_NAMESPACE=account-regional` instead; the CLI option takes precedence. During initialization, aws-bench records the concrete `legacy` or `account-regional` selection on every managed member account. Later `env` commands and `aws-bench run` read those account tags, so every process uses the same bucket without repeating the option. If the accounts are only partially tagged, contain an unsupported value, or disagree, aws-bench fails instead of guessing which snapshots to use.
 
 Do not use this recovery option to bypass an S3 access error for an existing environment. Fix its IAM access instead; switching an existing environment to an empty bucket would abandon the snapshots used by verify, reset, and cleanup. Existing correctly owned legacy buckets remain in place and are not migrated or deleted.
 

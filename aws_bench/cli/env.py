@@ -80,7 +80,9 @@ from aws_bench.resource_management.models import QuotaStatus
 from aws_bench.resource_management.quota_manager import QuotaManager
 from aws_bench.resource_management.snapshot.manager import (
     STATE_BUCKET_NAMESPACE_ENV_VAR,
+    SnapshotManager,
     StateBucketNamespace,
+    apply_persisted_state_bucket_namespace,
 )
 from aws_bench.resource_management.snapshot.models import SnapshotResult
 from aws_bench.scenario.events import ScenarioPhase
@@ -407,6 +409,26 @@ def init(
     async def _run() -> ProvisioningSummary:
         preflight_aws_credentials(cred_provider, ou_name=ou_name)
         account_manager.init_organization(ou_name)
+
+        state_namespace: str | None = None
+        if account_manager.is_preexisting is not True:
+            existing_environment = account_manager.resolve_test_environment(ou_name)
+            persisted = existing_environment.state_bucket_namespace
+            apply_persisted_state_bucket_namespace(persisted)
+            if (
+                persisted is not None
+                and state_bucket_namespace is StateBucketNamespace.ACCOUNT_REGIONAL
+                and persisted != state_bucket_namespace.value
+            ):
+                raise AccountResolutionError(
+                    f"Environment {ou_name!r} already uses state bucket namespace "
+                    f"{persisted!r}; refusing to switch it to {state_bucket_namespace.value!r}."
+                )
+            state_namespace = persisted or SnapshotManager().resolve_state_bucket_namespace(
+                cred_provider.get_management_session()
+            )
+        apply_persisted_state_bucket_namespace(state_namespace)
+
         scenarios = list((await dataset_cfg.get_scenarios()).values())
         # provision_scenarios captures each account's PRE_SETUP baseline as its
         # final step, so the summary already reflects snapshot outcomes.
@@ -421,6 +443,7 @@ def init(
                 wait_for_quotas=wait_for_quotas,
                 quota_timeout=quota_timeout,
                 poll_interval=poll_interval,
+                state_bucket_namespace=state_namespace,
             )
         return await provision_scenarios_with_progress(
             scenarios,
@@ -432,6 +455,7 @@ def init(
             quota_timeout=quota_timeout,
             poll_interval=poll_interval,
             cred_provider=cred_provider,
+            state_bucket_namespace=state_namespace,
         )
 
     try:

@@ -22,6 +22,7 @@ from aws_bench.resource_management.snapshot.manager import (
     STATE_BUCKET_NAMESPACE_ENV_VAR,
     SnapshotManager,
     StateBucketNamespace,
+    apply_persisted_state_bucket_namespace,
 )
 from aws_bench.resource_management.snapshot.models import (
     DriftBaseline,
@@ -259,6 +260,47 @@ def test_bucket_selection_fails_on_account_regional_permission_error(monkeypatch
 
     with pytest.raises(StorageError, match="Check the current role's S3 permissions"):
         SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+
+def test_bucket_selection_uses_persisted_account_regional_namespace(monkeypatch):
+    """Persisted environment state wins without probing the legacy name."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = _head_bucket_error("404")
+    apply_persisted_state_bucket_namespace("account-regional")
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    selected = SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+    assert selected == (
+        "awsbench-state-123456789012-us-east-1-an",
+        ACCOUNT_REGIONAL_NAMESPACE,
+    )
+    s3.head_bucket.assert_called_once_with(
+        Bucket="awsbench-state-123456789012-us-east-1-an",
+        ExpectedBucketOwner="123456789012",
+    )
+
+
+def test_bucket_selection_fails_when_persisted_legacy_bucket_is_missing(monkeypatch):
+    """A pinned legacy environment never switches to an empty regional bucket."""
+    s3 = MagicMock()
+    s3.head_bucket.side_effect = _head_bucket_error("404")
+    apply_persisted_state_bucket_namespace("legacy")
+    monkeypatch.setattr(
+        "aws_bench.resource_management.snapshot.manager.build_client",
+        lambda *args, **kwargs: s3,
+    )
+
+    with pytest.raises(StorageError, match="pinned to legacy"):
+        SnapshotManager()._select_s3_bucket(MagicMock(), "123456789012")
+
+    s3.head_bucket.assert_called_once_with(
+        Bucket="awsbench-state-123456789012",
+        ExpectedBucketOwner="123456789012",
+    )
 
 
 def test_bucket_selection_rejects_invalid_environment_value(monkeypatch):

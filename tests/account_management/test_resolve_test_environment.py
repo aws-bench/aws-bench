@@ -6,7 +6,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from aws_bench.account_management.constants import SCENARIO_ACCOUNT_TAG_KEY
+from aws_bench.account_management.constants import (
+    ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
+    LEGACY_STATE_BUCKET_NAMESPACE,
+    SCENARIO_ACCOUNT_TAG_KEY,
+    STATE_BUCKET_NAMESPACE_TAG_KEY,
+)
 from aws_bench.account_management.exceptions import AccountResolutionError
 from aws_bench.account_management.manager import AccountManager
 from aws_bench.account_management.models import OrgInfo
@@ -51,6 +56,66 @@ def test_resolve_no_filter_returns_all_tagged_sorted(manager):
     assert list(env.accounts) == ["lambda-a", "lambda-b"]
     assert env.ou_id == "ou-1"
     assert env.ou_name == "my-env"
+
+
+def test_resolve_returns_persisted_state_bucket_namespace(manager):
+    _wire(
+        manager,
+        [{"Id": "111", "Email": "a@x.com", "Status": "ACTIVE"}],
+        {
+            "111": {
+                SCENARIO_ACCOUNT_TAG_KEY: "lambda-a/PRIMARY",
+                STATE_BUCKET_NAMESPACE_TAG_KEY: ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
+            }
+        },
+    )
+
+    env = manager.resolve_test_environment("my-env")
+
+    assert env.state_bucket_namespace == ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE
+    assert (
+        env.accounts["lambda-a"]["PRIMARY"].state_bucket_namespace
+        == ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE
+    )
+
+
+@pytest.mark.parametrize(
+    "namespaces",
+    [
+        [LEGACY_STATE_BUCKET_NAMESPACE, ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE],
+        [LEGACY_STATE_BUCKET_NAMESPACE, None],
+    ],
+)
+def test_resolve_rejects_inconsistent_state_bucket_namespaces(manager, namespaces):
+    tags_by_id = {}
+    accounts = []
+    for index, namespace in enumerate(namespaces, start=1):
+        account_id = str(index)
+        accounts.append({"Id": account_id, "Email": f"{index}@x.com", "Status": "ACTIVE"})
+        tags = {SCENARIO_ACCOUNT_TAG_KEY: f"lambda-{index}/PRIMARY"}
+        if namespace is not None:
+            tags[STATE_BUCKET_NAMESPACE_TAG_KEY] = namespace
+        tags_by_id[account_id] = tags
+    _wire(manager, accounts, tags_by_id)
+
+    with pytest.raises(AccountResolutionError, match="disagree"):
+        manager.resolve_test_environment("my-env")
+
+
+def test_resolve_rejects_invalid_state_bucket_namespace(manager):
+    _wire(
+        manager,
+        [{"Id": "111", "Email": "a@x.com", "Status": "ACTIVE"}],
+        {
+            "111": {
+                SCENARIO_ACCOUNT_TAG_KEY: "lambda-a/PRIMARY",
+                STATE_BUCKET_NAMESPACE_TAG_KEY: "unexpected",
+            }
+        },
+    )
+
+    with pytest.raises(AccountResolutionError, match="Invalid.*unexpected"):
+        manager.resolve_test_environment("my-env")
 
 
 def test_resolve_with_required_filters_to_named_scenarios(manager):

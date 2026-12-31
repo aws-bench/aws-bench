@@ -515,7 +515,12 @@ def test_env_init_records_config_without_snapshot(monkeypatch, tmp_path):
         "aws_bench.cli.env.CredentialProvider.get",
         classmethod(lambda cls: MagicMock()),
     )
-    monkeypatch.setattr("aws_bench.cli.env.AccountManager", MagicMock())
+    account_manager = MagicMock()
+    account_manager.is_preexisting = False
+    account_manager.resolve_test_environment.return_value.state_bucket_namespace = (
+        "account-regional"
+    )
+    monkeypatch.setattr("aws_bench.cli.env.AccountManager", MagicMock(return_value=account_manager))
     monkeypatch.setattr("aws_bench.cli.env.QuotaManager", MagicMock())
     monkeypatch.setattr("aws_bench.cli.env.display_provisioning_summary", lambda *a, **k: None)
     monkeypatch.setattr(
