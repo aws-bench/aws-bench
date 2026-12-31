@@ -1076,7 +1076,9 @@ def _mock_init_seams(
     # don't hit boto3. Baseline capture lives inside the mocked provision_scenarios.
     account_manager = MagicMock(init_organization=MagicMock())
     account_manager.is_preexisting = False
+    account_manager.set_state_bucket_namespace = AsyncMock()
     account_manager.resolve_test_environment.return_value.state_bucket_namespace = None
+    account_manager.resolve_test_environment.return_value.accounts = {}
     monkeypatch.setattr(
         "aws_bench.cli.env.AccountManager",
         lambda *a, **kw: account_manager,
@@ -1118,6 +1120,7 @@ def _mock_init_seams(
         "aws_bench.cli.env.provision_scenarios",
         provision_mock,
     )
+    provision_mock.account_manager = account_manager
     return provision_mock
 
 
@@ -1132,6 +1135,30 @@ def test_init_succeeds_with_scenario_path(runner, monkeypatch, tmp_path):
     provision_mock.assert_awaited_once()
     assert provision_mock.await_args is not None
     assert provision_mock.await_args.kwargs["state_bucket_namespace"] == "account-regional"
+
+
+def test_init_persists_namespace_on_all_existing_environment_accounts(
+    runner, monkeypatch, tmp_path
+):
+    provision_mock = _mock_init_seams(monkeypatch)
+    account_manager = provision_mock.account_manager
+    first = MagicMock(account_id="111", state_bucket_namespace=None)
+    second = MagicMock(account_id="222", state_bucket_namespace=None)
+    account_manager.resolve_test_environment.return_value.accounts = {
+        "selected": {"PRIMARY": first},
+        "not-selected": {"PRIMARY": second},
+    }
+
+    result = runner.invoke(
+        app,
+        ["env", "init", "--env-name", "x", "--scenario-path", str(tmp_path)],
+    )
+
+    assert result.exit_code == 0
+    assert [call.args for call in account_manager.set_state_bucket_namespace.await_args_list] == [
+        ("111", "account-regional"),
+        ("222", "account-regional"),
+    ]
 
 
 def test_init_applies_state_bucket_namespace_to_environment(monkeypatch):

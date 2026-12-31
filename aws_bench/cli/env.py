@@ -411,9 +411,16 @@ def init(
         account_manager.init_organization(ou_name)
 
         state_namespace: str | None = None
+        existing_account_ids: list[str] = []
         if account_manager.is_preexisting is not True:
             existing_environment = account_manager.resolve_test_environment(ou_name)
             persisted = existing_environment.state_bucket_namespace
+            existing_account_ids = [
+                account.account_id
+                for accounts in existing_environment.accounts.values()
+                for account in accounts.values()
+                if account.state_bucket_namespace is None
+            ]
             apply_persisted_state_bucket_namespace(persisted)
             if (
                 persisted is not None
@@ -430,6 +437,9 @@ def init(
         apply_persisted_state_bucket_namespace(state_namespace)
 
         scenarios = list((await dataset_cfg.get_scenarios()).values())
+        if state_namespace is not None:
+            for account_id in existing_account_ids:
+                await account_manager.set_state_bucket_namespace(account_id, state_namespace)
         # provision_scenarios captures each account's PRE_SETUP baseline as its
         # final step, so the summary already reflects snapshot outcomes.
         if quiet:
