@@ -64,18 +64,19 @@ class S3StorageBackend:
         self,
         session: boto3.Session,
         bucket_name: str,
-        expected_bucket_owner: str,
         prefix: str = DEFAULT_PREFIX,
         region: str = DEFAULT_REGION,
+        *,
+        expected_bucket_owner: str,
     ):
         """Initialize S3 backend with auto-create.
 
         Args:
             session: Boto3 session with management account credentials
             bucket_name: S3 bucket name (globally unique)
-            expected_bucket_owner: Management account ID that must own the bucket
             prefix: Key prefix for all operations
             region: Region to create bucket (default: us-east-1)
+            expected_bucket_owner: Management account ID that must own the bucket
 
         Raises:
             StorageError: If bucket ownership cannot be verified, or creation fails
