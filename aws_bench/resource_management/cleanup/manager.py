@@ -62,6 +62,7 @@ class CleanupManager:
         output_dir: Path | None = None,
         env_name: str | None = None,
         account_id: str | None = None,
+        stack_region: str | None = None,
     ) -> None:
         """Initialize with a boto3 session.
 
@@ -73,9 +74,13 @@ class CleanupManager:
             account_id: Target account id. Callers build ``session`` from it, so
                 passing it avoids an STS ``get_caller_identity`` round-trip; falls
                 back to that lookup only when a caller cannot supply it.
+            stack_region: If set, ``cleanup_stack`` looks up the stack only in
+                this region and raises on any lookup error other than not-found,
+                instead of searching every enabled region.
         """
         self._session = session
         self._account_id: str | None = account_id
+        self._stack_region = stack_region
         self._env_name = env_name
         # One existence-check memo per cleanup run, shared across the three sweep waves and the
         # final orphan scan (each builds its own AccountScanner). Scoped to this manager so a
@@ -285,14 +290,22 @@ class CleanupManager:
             CleanupSummary with the result of this single stack deletion
 
         Raises:
-            ValueError: If stack_name is empty or if the stack is not found in any region
+            ValueError: If stack_name is empty or if the stack is not found in any
+                region (or in ``stack_region`` when set)
+            ClientError: If ``stack_region`` is set and the lookup fails for a
+                reason other than the stack not existing
         """
         if not stack_name or not stack_name.strip():
             raise ValueError("stack_name cannot be empty")
 
-        region = await self._find_stack_region(stack_name)
-        if not region:
-            raise ValueError(f"Stack '{stack_name}' not found in any region")
+        if self._stack_region:
+            region = self._stack_region
+            if not await self._stack_exists_in_region(stack_name, region):
+                raise ValueError(f"Stack '{stack_name}' not found in region {region}")
+        else:
+            region = await self._find_stack_region(stack_name)
+            if not region:
+                raise ValueError(f"Stack '{stack_name}' not found in any region")
 
         run_dir = self._output_dir
 
@@ -440,6 +453,21 @@ class CleanupManager:
             if isinstance(result, str):
                 return result
         return None
+
+    async def _stack_exists_in_region(self, stack_name: str, region: str) -> bool:
+        """Check whether the stack exists in ``region``.
+
+        Only a real stack-not-found counts as absent; any other error is raised.
+        """
+        with log_context(region):
+            cfn = build_client(self._session, "cloudformation", region_name=region)
+            try:
+                resp = await asyncio.to_thread(cfn.describe_stacks, StackName=stack_name)
+            except ClientError as e:
+                if is_stack_not_found(e):
+                    return False
+                raise
+            return bool(resp.get("Stacks"))
 
     async def _cleanup_region_in_phases(
         self, region: str, run_dir: Path, *, sweep_post_setup: bool = True

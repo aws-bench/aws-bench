@@ -368,6 +368,40 @@ def test_cleanup_stack_not_found(manager):
             asyncio.run(manager.cleanup_stack("nonexistent"))
 
 
+def test_cleanup_stack_region_scoped_raises_on_throttled_lookup(tmp_path):
+    """A throttled lookup in stack_region fails the delete instead of reading as not-found.
+
+    A same-name stack in another enabled region must not be picked up either.
+    """
+    throttled_cfn = Mock()
+    throttled_cfn.describe_stacks.side_effect = ClientError(
+        {"Error": {"Code": "Throttling", "Message": "Rate exceeded"}}, "DescribeStacks"
+    )
+    other_cfn = Mock()
+    other_cfn.describe_stacks.return_value = {"Stacks": [{"StackName": "my-stack"}]}
+
+    session = Mock()
+    session.client.side_effect = lambda service, region_name=None, **kw: (
+        throttled_cfn if region_name == "us-east-1" else other_cfn
+    )
+    manager = CleanupManager(
+        session,
+        output_dir=tmp_path / "cleanup_output",
+        account_id="123456789012",
+        stack_region="us-east-1",
+    )
+
+    with (
+        patch.object(manager, "_discover_regions", return_value=["ap-south-1", "us-east-1"]),
+        patch("aws_bench.resource_management.cleanup.manager.StackDeleter") as mock_deleter_cls,
+    ):
+        with pytest.raises(ClientError):
+            asyncio.run(manager.cleanup_stack("my-stack"))
+
+    mock_deleter_cls.assert_not_called()
+    other_cfn.describe_stacks.assert_not_called()
+
+
 def test_cleanup_stack_failed(manager):
     """Test cleanup_stack handles stack deletion failure."""
     mock_deleter = MagicMock()
