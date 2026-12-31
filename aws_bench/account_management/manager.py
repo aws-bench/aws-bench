@@ -9,14 +9,17 @@ from botocore.exceptions import ClientError
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_random_exponential
 
 from aws_bench.account_management.constants import (
+    ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
     CONTAMINATED_TAG_KEY,
     CONTAMINATION_TAG_MAX_ATTEMPTS,
     DEFAULT_ENABLED_REGIONS,
     EMAIL_COLLISION_MAX_ATTEMPTS,
+    LEGACY_STATE_BUCKET_NAMESPACE,
     REGION_OPT_IN_POLL_INTERVAL_SEC,
     REGION_OPT_IN_TIMEOUT_SEC,
     SCENARIO_ACCOUNT_TAG_KEY,
     SCENARIO_SHA_TAG_KEY,
+    STATE_BUCKET_NAMESPACE_TAG_KEY,
 )
 from aws_bench.account_management.exceptions import (
     AccountCreationError,
@@ -158,11 +161,45 @@ class AccountManager:
             out.append((parsed[1], acct["Id"]))
         return out
 
+    @staticmethod
+    def _resolve_state_bucket_namespace(
+        accounts: list[ScenarioAccount],
+        *,
+        allow_partial: bool = False,
+    ) -> str | None:
+        """Return one persisted namespace, optionally repairing untagged accounts."""
+        allowed = {LEGACY_STATE_BUCKET_NAMESPACE, ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE}
+        values = {account.state_bucket_namespace for account in accounts}
+        invalid = {value for value in values if value is not None and value not in allowed}
+        if invalid:
+            raise AccountResolutionError(
+                f"Invalid {STATE_BUCKET_NAMESPACE_TAG_KEY} value(s): {sorted(invalid)}. "
+                f"Set every managed account's {STATE_BUCKET_NAMESPACE_TAG_KEY} tag to "
+                f"{LEGACY_STATE_BUCKET_NAMESPACE!r} or "
+                f"{ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE!r} before retrying."
+            )
+        concrete = values - {None}
+        if len(concrete) > 1:
+            rendered = sorted(value if value is not None else "<untagged>" for value in values)
+            raise AccountResolutionError(
+                f"Accounts in the environment disagree on {STATE_BUCKET_NAMESPACE_TAG_KEY}: "
+                f"{rendered}. Set every managed account to the same namespace before retrying."
+            )
+        if None in values and concrete and not allow_partial:
+            rendered = sorted(value if value is not None else "<untagged>" for value in values)
+            raise AccountResolutionError(
+                f"Accounts in the environment disagree on {STATE_BUCKET_NAMESPACE_TAG_KEY}: "
+                f"{rendered}. Run 'aws-bench env init' to finish tagging every account."
+            )
+        return next(iter(concrete), None)
+
     def resolve_test_environment(
         self,
         ou_name: str,
         required_by_scenario: dict[str, set[str]] | None = None,
         statuses: frozenset[str] | None = frozenset({"ACTIVE"}),
+        *,
+        allow_partial_state_bucket_namespace: bool = False,
     ) -> TestEnvironment:
         """Resolve the OU into a ``TestEnvironment`` with its scenario accounts.
 
@@ -172,6 +209,9 @@ class AccountManager:
         every status. When ``required_by_scenario`` is given
         (``{scenario_name: {tag}}``), keeps only those scenarios' accounts and
         requires each named scenario to have an account for each required tag.
+        ``allow_partial_state_bucket_namespace`` lets ``env init`` resume an
+        interrupted tagging pass when every concrete namespace agrees; other
+        callers remain strict.
 
         Raises:
             AccountResolutionError: A required scenario has no account, or is
@@ -196,6 +236,10 @@ class AccountManager:
             ),
             key=lambda a: (a.scenario_name, a.account_tag),
         )
+        state_bucket_namespace = self._resolve_state_bucket_namespace(
+            all_accounts,
+            allow_partial=allow_partial_state_bucket_namespace,
+        )
         by_scenario: dict[str, dict[str, ScenarioAccount]] = {}
         for account in all_accounts:
             tag_map = by_scenario.setdefault(account.scenario_name, {})
@@ -208,7 +252,13 @@ class AccountManager:
             tag_map[account.account_tag] = account
 
         if required_by_scenario is None:
-            return TestEnvironment(org=org_info, ou_id=ou_id, ou_name=ou_name, accounts=by_scenario)
+            return TestEnvironment(
+                org=org_info,
+                ou_id=ou_id,
+                ou_name=ou_name,
+                accounts=by_scenario,
+                state_bucket_namespace=state_bucket_namespace,
+            )
 
         selected: dict[str, dict[str, ScenarioAccount]] = {}
         for scenario_name, required_tags in required_by_scenario.items():
@@ -230,7 +280,13 @@ class AccountManager:
                 )
             selected[scenario_name] = {tag: resolved[tag] for tag in sorted(required_tags)}
 
-        return TestEnvironment(org=org_info, ou_id=ou_id, ou_name=ou_name, accounts=selected)
+        return TestEnvironment(
+            org=org_info,
+            ou_id=ou_id,
+            ou_name=ou_name,
+            accounts=selected,
+            state_bucket_namespace=state_bucket_namespace,
+        )
 
     async def ensure_scenario_accounts(
         self, ou_name: str, scenario_name: str, account_tags: set[str]
@@ -287,6 +343,17 @@ class AccountManager:
                 )
         return result
 
+    async def set_state_bucket_namespace(self, account_id: str, namespace: str) -> None:
+        """Persist the environment's concrete state-bucket namespace on a member account."""
+        if self._preexisting is not None:
+            return
+        if namespace not in {
+            LEGACY_STATE_BUCKET_NAMESPACE,
+            ACCOUNT_REGIONAL_STATE_BUCKET_NAMESPACE,
+        }:
+            raise ValueError(f"Invalid state bucket namespace: {namespace}")
+        await self._org.tag_resource(account_id, STATE_BUCKET_NAMESPACE_TAG_KEY, namespace)
+
     @retry(
         retry=retry_if_exception(_is_email_collision),
         wait=wait_random_exponential(multiplier=1, min=2, max=30),
@@ -328,7 +395,8 @@ class AccountManager:
         """
         accounts: list[ScenarioAccount] = []
         for acct in self._org.list_accounts_in_ou(ou_id):
-            value = self._org.get_tags(acct["Id"]).get(SCENARIO_ACCOUNT_TAG_KEY)
+            tags = self._org.get_tags(acct["Id"])
+            value = tags.get(SCENARIO_ACCOUNT_TAG_KEY)
             if value is None:
                 continue
             parsed = parse_scenario_tag_value(value)
@@ -346,6 +414,7 @@ class AccountManager:
                     scenario_name=scenario_name,
                     account_tag=account_tag,
                     status=acct["Status"],
+                    state_bucket_namespace=tags.get(STATE_BUCKET_NAMESPACE_TAG_KEY),
                 )
             )
         return accounts
