@@ -89,13 +89,23 @@ def test_prepare_does_not_grant_to_protected_role():
 
 
 def test_prepare_does_not_grant_to_service_linked_role():
-    """A service-linked role (``AWSServiceRole*``) is never mutated."""
+    """A service-linked role (``AWSServiceRoleFor*``) is never mutated."""
     session, ba, iam = _session_with_data_sources([])
     ba.get_knowledge_base.return_value = {
         "knowledgeBase": {"roleArn": "arn:aws:iam::x:role/AWSServiceRoleForBedrock"}
     }
     result = _prepare(_resource(), session)
     iam.put_role_policy.assert_not_called()
+    assert result.status == HandlerStatus.SUCCESS
+
+
+def test_prepare_grants_to_role_with_unreserved_service_role_prefix():
+    session, ba, iam = _session_with_data_sources([])
+    ba.get_knowledge_base.return_value = {
+        "knowledgeBase": {"roleArn": "arn:aws:iam::x:role/AWSServiceRoleUserCreated"}
+    }
+    result = _prepare(_resource(), session)
+    iam.put_role_policy.assert_called_once()
     assert result.status == HandlerStatus.SUCCESS
 
 
